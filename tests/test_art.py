@@ -6,7 +6,7 @@ from PIL import Image
 
 from app.art import ArtCache, ArtOptions, art_version, bytes_hash, color_bar_test_pattern_rgb565, display_ready_rgb565, image_to_rgb565
 from app.config import Settings
-from app.main import rgb565_response
+from app.artwork import rgb565_response
 
 
 def test_image_to_rgb565_outputs_big_endian_by_default():

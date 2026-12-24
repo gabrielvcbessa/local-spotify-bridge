@@ -2,8 +2,9 @@ from fastapi.testclient import TestClient
 
 from app.art import ArtOptions, art_version, bytes_hash
 from app.knob import knob_snapshot
-import app.main as main
-from app.main import app, broker
+from app import artwork, knob_state, runtime
+from app.main import app
+from app.runtime import broker
 from app.models import PlaybackSnapshot
 from app.mqtt_contract import mqtt_protocol_payload
 
@@ -33,7 +34,7 @@ def test_knob_snapshot_defaults_to_stopwatch_art_size(monkeypatch):
     async def fake_cached_rgb565_art(*args, **kwargs):
         return art_payload
 
-    monkeypatch.setattr(main, "cached_rgb565_art", fake_cached_rgb565_art)
+    monkeypatch.setattr(artwork, "cached_rgb565_art", fake_cached_rgb565_art)
     broker.current_state = PlaybackSnapshot(
         album_art_url="https://i.scdn.co/image/ab67616d0000b273adfc1ac5836f96adac580271",
         album_art_id="ab67616d0000b273adfc1ac5836f96adac580271",
@@ -52,10 +53,11 @@ def test_knob_snapshot_defaults_to_stopwatch_art_size(monkeypatch):
     assert response.json()["art_hash"] == bytes_hash(art_payload)
 
 
-def test_mqtt_knob_config_defaults_to_stopwatch_art_size():
-    config = main.mqtt_knob_config()
+def test_mqtt_knob_config_defaults_to_stopwatch_art_size(monkeypatch):
+    monkeypatch.setattr(runtime.settings, "mqtt_art_enabled", True)
+    config = knob_state.mqtt_knob_config()
 
-    assert main.mqtt_art_options().size == 360
+    assert artwork.mqtt_art_options().size == 360
     assert config["schema_version"] == 2
     assert config["protocol"] == mqtt_protocol_payload()
     assert config["build"]["commit"]
@@ -94,7 +96,8 @@ def test_knob_config_endpoint_mirrors_retained_mqtt_contract():
     assert config["capabilities"]["architecture"]["direct_spotify_bridge_proxy"] is True
 
 
-def test_mqtt_art_annotation_adds_topic_and_local_cache_path():
+def test_mqtt_art_annotation_adds_topic_and_local_cache_path(monkeypatch):
+    monkeypatch.setattr(runtime.settings, "mqtt_art_enabled", True)
     state = PlaybackSnapshot(
         album_art_url="https://i.scdn.co/image/current-art",
         album_art_id="current-art",
@@ -113,7 +116,7 @@ def test_mqtt_art_annotation_adds_topic_and_local_cache_path():
         art_options=ArtOptions(size=240, swap="lvgl", variant="player-bg"),
     )
 
-    main.annotate_mqtt_art(snapshot, state, ArtOptions(size=240, swap="lvgl", variant="player-bg"))
+    artwork.annotate_mqtt_art(snapshot, state, ArtOptions(size=240, swap="lvgl", variant="player-bg"))
 
     assert snapshot["art"]["mqtt_topic"] == "rotary/knob/art/current/rgb565"
     assert snapshot["art"]["local_cache_path"].endswith("current-art-size240-themedark-swaplvgl-variantplayer-bg-blur0-dark0.52-sat0.9-contrast1.08-circle0.rgb565")
@@ -130,7 +133,7 @@ def test_knob_snapshot_shapes_render_contract_and_hashes(monkeypatch):
         cached_art_calls.append((image_id, options.size))
         return art_payload
 
-    monkeypatch.setattr(main, "cached_rgb565_art", fake_cached_rgb565_art)
+    monkeypatch.setattr(artwork, "cached_rgb565_art", fake_cached_rgb565_art)
     broker.current_state = PlaybackSnapshot(
         is_playing=True,
         progress_ms=12345,

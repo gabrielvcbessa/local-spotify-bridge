@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from .config import Settings
 
@@ -15,6 +15,7 @@ class TargetDevice(BaseModel):
 class RuntimeState(BaseModel):
     spotify_refresh_token: str | None = None
     target_device: TargetDevice | None = None
+    home_assistant_topics: list[str] = Field(default_factory=list)
 
 
 class RuntimeStore:
@@ -59,3 +60,13 @@ class RuntimeStore:
         state.target_device = target
         self.save(state)
         return state
+
+    def get_home_assistant_topics(self) -> list[str]:
+        return self.load().home_assistant_topics
+
+    def set_home_assistant_topics(self, topics: list[str]) -> None:
+        state = self.load()
+        if state.home_assistant_topics == topics:
+            return
+        state.home_assistant_topics = topics
+        self.save(state)

@@ -18,9 +18,17 @@ but follow-up state publications reconcile the UI with Spotify.
 
 ## Repository Map
 
-- `app/main.py`: FastAPI app, lifespan tasks, REST/WebSocket endpoints, state
-  polling, target readiness, MQTT request/command handlers, follow-up refreshes,
-  and the local debug dashboard.
+- `app/main.py`: creates the FastAPI app and includes the routers.
+- `app/runtime.py`: the shared objects (settings, store, Spotify client, broker).
+  Use them as `runtime.<name>`, and call other modules as `module.function`, so
+  tests can replace each name in the one module that owns it.
+- `app/background.py`: lifespan, pollers, and the periodic announcements.
+- `app/command_flow.py`: MQTT request/command handlers and command confirmation.
+- `app/knob_state.py`: knob state, status, config, and the refreshes behind them.
+- `app/device_targets.py`: device list, target speaker, and readiness checks.
+- `app/library_payloads.py`, `app/artwork.py`: library payloads and covers.
+- `app/routes_*.py`: REST and WebSocket endpoints by topic.
+- `app/debug_page.py`: the HTML of the debug dashboard.
 - `app/broker.py`: WebSocket and MQTT connections, topic routing, retained
   publication deduplication, command/result replay, listener activity, and
   in-memory state/device caches.
@@ -33,15 +41,25 @@ but follow-up state publications reconcile the UI with Spotify.
 - `app/models.py`: API request/response models.
 - `app/config.py`: environment-backed settings and command refresh profiles.
 - `app/store.py`: persisted refresh token and target-device state.
+- `app/errors.py`: stable error codes for command and request results.
+- `app/security.py`: access key, debug login session, and OAuth state.
+- `app/freshness.py`: tells the knob how old the playback information is.
+- `app/home_assistant.py`: MQTT discovery, bridge health, and buttons.
+- `app/speaker_suggestion.py`: matches a room or speaker hint to a device.
+- `app/firmware_updates.py`: checks and serves the signed knob firmware package.
+- `app/healthcheck.py`, `docker/entrypoint.py`: container health and user change.
+- `app/image_fetch.py`: the only place that loads images from outside.
 - `app/art.py`: image proxy, resize/cache, and display-ready RGB565 conversion.
 - `app/profiles.py`: advertised bridge profile registry.
 - `tests/`: unit and contract coverage. MQTT behavior is concentrated in
   `test_mqtt_contract.py`, `test_mqtt_broker.py`, and `test_command_refresh.py`.
 - `scripts/verify_live_deployment.py`: checks the deployed build stamp and live
   knob-readiness contract against this checkout.
+- `scripts/deploy.sh`: backup, build, start, verify, and automatic rollback.
+- `scripts/firmware_manifest.py`: builds and signs a firmware package.
+- `requirements.lock`, `requirements-dev.lock`: generated; see the README.
 
-The matching firmware is a separate repository, normally at
-`/Users/gabrielvcbessa/Documents/Rotary Dial`. Its active M5 client lives in
+The matching firmware is a separate repository. Its active M5 client lives in
 `firmware_m5_stopwatch/`, and its schema fixtures live in
 `simulator/fixtures/mqtt/`.
 
@@ -105,6 +123,16 @@ changes external state and should only happen when the task calls for it.
 - Retained-payload deduplication must ignore only fields documented as volatile;
   track, playback, queue, target, capability, and meaningful library/device
   changes must still publish.
+- `retained_rgb565_art` must stay in the feature list: firmware in the field
+  refuses a bridge without it, even when covers over MQTT are off.
+- `freshness` must stay silent while playback checks fail. The knob judges by
+  arrival time, so any message there makes old information look fresh.
+- Every new endpoint that changes something needs `require_api_key`.
+- A command result has to leave within `COMMAND_RESULT_DEADLINE_SECONDS` when the
+  knob reports `display` or the command has `transfer:true`. Late commands are
+  then reported as unconfirmed (`ok:true`, `state_confirmed:false`). Older
+  firmware shows that as an error, so it gets only the final result.
+- Spotify's `play=false` on a transfer keeps the playback state. It is no pause.
 - Keep status, health, logs, and error envelopes token-safe. Never expose access
   tokens, refresh tokens, client secrets, MQTT passwords, or authorization
   codes.
@@ -114,8 +142,8 @@ changes external state and should only happen when the task calls for it.
 - Add or update focused tests for behavior changes. Run the full test suite and
   Ruff before committing a cross-cutting contract or command-path change.
 - Keep Spotify transport details in `app/spotify.py`, MQTT transport/state in
-  `app/broker.py`, payload shaping in the MQTT modules, and orchestration/API
-  behavior in `app/main.py` unless an existing ownership boundary requires
+  `app/broker.py`, payload shaping in the MQTT modules, and endpoints thin in
+  `app/routes_*.py` unless an existing ownership boundary requires
   otherwise.
 - Preserve the bridge's async behavior. Avoid blocking network or image work in
   the event loop.
@@ -131,7 +159,7 @@ explicit deployment, prove the running server matches this checkout:
 
 ```sh
 .venv/bin/python scripts/verify_live_deployment.py \
-  --base-url http://192.168.68.28:8090
+  --base-url http://YOUR_SERVER_IP:8090
 ```
 
 Use `/health`, `/v1/target/verify`, and the verifier as evidence; a successful

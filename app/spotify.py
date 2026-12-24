@@ -8,6 +8,7 @@ from urllib.parse import urlencode
 import httpx
 
 from .config import Settings
+from .image_fetch import fetch_image
 from .models import CompactLibraryItem, CompactPage, PlaybackSnapshot
 from .rate_limit import SpotifyRateLimiter
 from .store import RuntimeStore, TargetDevice
@@ -260,6 +261,11 @@ class SpotifyClient:
             state.next_track = await self.next_queue_track()
         return state
 
+    async def playback_state(self) -> PlaybackSnapshot | None:
+        """Only the player state, in one request, for decisions inside a command."""
+        payload = await self.request("GET", "/me/player", expected_statuses={200, 204})
+        return None if payload is None else normalize_playback(payload)
+
     async def queue(self) -> Any:
         return await self.request("GET", "/me/player/queue")
 
@@ -439,9 +445,7 @@ class SpotifyClient:
         return await self.request("GET", "/me/player/recently-played", params={"limit": limit})
 
     async def fetch_image(self, url: str) -> bytes:
-        response = await self._http.get(url)
-        response.raise_for_status()
-        return response.content
+        return await fetch_image(self._http, url, self._settings.image_allowed_host_list)
 
 
 def compact_playlists(payload: dict[str, Any]) -> CompactPage:

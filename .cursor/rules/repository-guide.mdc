@@ -10,7 +10,8 @@ canonical guide shared by Cursor, Codex, and Claude Code.
 
 `app/mqtt_contract.py` owns the advertised schema. `app/broker.py` owns MQTT
 transport, retained publications, RPC replay, and listener activity.
-`app/main.py` owns API orchestration, commands, and follow-up refreshes.
+`app/routes_*.py` own the endpoints, `app/command_flow.py` the commands, and
+`app/knob_state.py` the knob payloads and follow-up refreshes.
 
 Before finishing a Python change, run the focused tests plus:
 

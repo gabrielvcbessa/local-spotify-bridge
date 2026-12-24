@@ -93,6 +93,7 @@ def devices_payload(
     target: TargetDevice | None,
     offset: int,
     limit: int,
+    suggested_device_id: str | None = None,
 ) -> dict[str, Any]:
     window = devices[offset : offset + limit]
     target_device_id = target.device_id if target else None
@@ -112,6 +113,7 @@ def devices_payload(
                 "can_control_playback": bool(device_id),
                 "volume_control_supported": bool(device.get("supports_volume")),
                 "volume_percent": device.get("volume_percent"),
+                "suggested": bool(suggested_device_id and device_id == suggested_device_id),
             }
         )
     payload = {
