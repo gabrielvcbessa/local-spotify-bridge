@@ -56,6 +56,34 @@ user-library-read
 user-library-modify
 ```
 
+## Access Key
+
+Without a key, everyone on the network can control the music, remove the Spotify login and read the
+debug pages. The bridge logs one warning about that at startup. To close it, set a long random value:
+
+```dotenv
+BRIDGE_API_KEY=...   # for example the output of: openssl rand -hex 32
+```
+
+- Needs the key: all `POST` and `DELETE` endpoints, `/debug`, `/v1/debug/*`, and `/v1/auth/login`, because
+  whoever finishes a login replaces the stored Spotify account.
+- Stays open: `/health`, the read-only state, library and device endpoints, artwork, the knob firmware
+  package, and `/v1/ws` (which only sends). The knob keeps working without a key.
+- Send it as `X-API-Key: <key>` or `Authorization: Bearer <key>`. A key in a URL is never accepted.
+- `/debug` and `/v1/auth/login` show a form for the key in the browser, and then continue. It sets an HttpOnly, SameSite=Strict cookie for 12 hours
+  that does not contain the key. Changing the key ends all sessions.
+
+The key does not protect MQTT. Anyone who may publish on the MQTT server can send commands, so use
+MQTT accounts as well. The key travels unencrypted over plain HTTP.
+
+Covers are only loaded over https from Spotify's image hosts, by default `scdn.co`, `spotifycdn.com` and
+all names below them. Redirects are checked too, and an image may have at most 10 MB. If covers of
+some playlists are missing, add their host to `IMAGE_ALLOWED_HOSTS`. That setting replaces the default list,
+so repeat the two names.
+
+The Spotify login uses a one-time `state` value. A login has to start at `/v1/auth/login` of this
+bridge and finish within 15 minutes, without a bridge restart in between.
+
 ### Getting The Refresh Token
 
 1. Create an app at the Spotify Developer Dashboard.
@@ -88,7 +116,7 @@ If the bridge runs on another machine, keep the loopback redirect URI and forwar
 opening the login URL:
 
 ```bash
-ssh -L 8090:127.0.0.1:8090 <user>@192.168.68.28
+ssh -L 8090:127.0.0.1:8090 <user>@YOUR_SERVER_IP
 ```
 
 Then open `http://127.0.0.1:8090/v1/auth/login` in your local browser. Spotify redirects to local
@@ -97,7 +125,7 @@ port `8090`, and SSH forwards the callback to the bridge.
 To disconnect a token paired through the runtime store without editing `.env`:
 
 ```bash
-curl -X DELETE http://localhost:8090/v1/auth/token
+curl -X DELETE -H "X-API-Key: $BRIDGE_API_KEY" http://localhost:8090/v1/auth/token
 ```
 
 This clears the persisted refresh token and cached access token immediately. If
@@ -141,8 +169,52 @@ docker compose up -d --build
 Verify a live bridge after deployment:
 
 ```bash
-python scripts/verify_live_deployment.py --base-url http://192.168.68.28:8090
+python scripts/verify_live_deployment.py --base-url http://YOUR_SERVER_IP:8090
 ```
+
+`scripts/deploy.sh` does all of this for a server that runs the Compose project from a Git checkout.
+Push the commit first, because the server gets it from its own remote:
+
+```bash
+scripts/deploy.sh --host <user>@YOUR_SERVER_IP --path /path/to/project \
+  --base-url http://YOUR_SERVER_IP:8090 --dry-run
+```
+
+`--dry-run` only checks. Without it, the script:
+
+1. refuses to start if the checkout has local changes, is not on a branch with an upstream, or cannot
+   be fast-forwarded to the commit;
+2. saves the state file to `backups/<time>/` and tags the running image `spotify-bridge-rollback:<time>`;
+3. fast-forwards the checkout, builds and starts;
+4. verifies the live commit, and that Spotify, the token source and MQTT are connected again if they were
+   connected before.
+
+If a step fails, it returns the checkout and the container to the old commit and checks that this commit
+answers. It then prints whether Spotify, the token and MQTT are back. Exit code 2 means that the
+rollback could not be confirmed. `.env` and the data volume are not
+touched. After success or rollback, `git pull --ff-only` and `docker compose up -d --build` still work.
+
+#### Interrupted Deployment
+
+The computer that runs the script also does the checks and the rollback, so keep it awake and connected
+until the end. If it sleeps or loses the connection after `starting`, the new version may run without
+having been checked. Then:
+
+1. Open `http://YOUR_SERVER_IP:8090/health`. Look at `build.commit`, `spotify_configured`,
+   `spotify_refresh_token_source` and `mqtt_connected`. If all are right, the deployment is complete.
+2. Otherwise go back, in the project folder on the server. The script printed these commands with the
+   values filled in. They are also in the newest `backups/<time>/version.txt` (`source` is the old
+   commit) and in `docker compose config --images` (the image name):
+
+```bash
+git reset --keep <old commit>
+docker tag spotify-bridge-rollback:<time> <image name>
+docker compose up -d --no-build --force-recreate <service>
+```
+
+The newest 3 backups and rollback images are kept (`--keep` or `DEPLOY_KEEP`). A backup contains the
+Spotify token, so keep that folder private. All options can come from the environment; see
+`scripts/deploy.sh --help`.
 
 The verifier fails when build metadata is missing or `unknown`, when the live commit does not match
 the current checkout, or when the knob readiness contract is stale.
@@ -176,6 +248,33 @@ With the included test MQTT broker:
 MQTT_ENABLED=true docker compose --profile mqtt up --build
 ```
 
+The container has a health check: `docker ps` shows `healthy` when `/health/live` answers. It turns
+unhealthy when the playback poller stopped or the MQTT server has been unreachable for five minutes.
+A Spotify outage does not count. Docker itself does not restart an unhealthy container. Logs are
+limited to three files of 10 MB per service.
+
+### Upgrade From An Image That Ran As Root
+
+The bridge now runs as user `10001`. The container still starts as root for a moment, gives the files
+in the data volume to that user, drops root and then starts the bridge. Nothing has to be done by
+hand, and the Spotify login is kept. If the folder cannot be made writable the container stops with a
+clear message instead of losing a renewed token later. An older image runs as root and can still read
+and write the volume, so going back works too. `DATA_PATH` must be in a folder of its own.
+
+If you mount a host folder instead of the named volume, its files change owner to `10001` as well.
+
+### Dependencies
+
+The image installs the exact versions in `requirements.lock`, with checksums. After a change in
+`pyproject.toml`, or to move to newer versions, renew both lock files with [uv](https://docs.astral.sh/uv/)
+(add `--upgrade` for newer versions):
+
+```bash
+uv pip compile pyproject.toml --universal --python-version 3.11 --generate-hashes -o requirements.lock
+uv pip compile pyproject.toml --universal --python-version 3.11 --generate-hashes \
+  --extra dev --extra firmware -o requirements-dev.lock
+```
+
 Useful MQTT settings:
 
 ```dotenv
@@ -186,7 +285,7 @@ MQTT_KNOB_TOPIC_PREFIX=rotary
 MQTT_KNOB_DEVICE_ID=kitchen
 MQTT_QOS=1
 MQTT_KNOB_ART_SIZE=360
-COMMAND_FOLLOWUP_REFRESH_PROFILES_SECONDS=play=0.2,0.6;pause=0.2,0.6;play_pause=0.2,0.6;next=0.2,0.7,1.5;previous=0.2,0.7,1.5;select_source=0.3,0.9,1.8;play_library_item=0.3,0.9,1.8;save_current_track=0.2,0.6;unsave_current_track=0.2,0.6;transfer=0.3,0.9,1.8
+COMMAND_FOLLOWUP_REFRESH_PROFILES_SECONDS=play=0.2,0.6;pause=0.2,0.6;play_pause=0.2,0.6;next=0.2,0.7,1.5;previous=0.2,0.7,1.5;select_source=0.3,0.9,1.8;play_library_item=0.3,0.9,1.8;save_current_track=0.2,0.6;unsave_current_track=0.2,0.6;transfer=0.3,0.9,1.8;play_on_device=0.3,0.9,1.8,3.0
 ```
 
 Artwork cache settings:
@@ -218,6 +317,24 @@ marks the MQTT listener inactive until a fresh command, request, or online heart
 and the sorted playlist index publish MQTT retained updates only when their semantic payload changes.
 The retained playlist index is a bounded first window; controllers can request subsequent globally
 sorted windows without receiving the full index in one latency-heavy MQTT packet.
+
+The knob can report its display in `availability` as `"display": "active" | "dim" | "off"`. Older
+firmware without the field counts as `active` and keeps the normal pace.
+
+| Situation | Playback check | Device list |
+| --- | --- | --- |
+| Playing, display active or dim | 5 s | active 30 s, dim up to 300 s |
+| Playing, display off | 15 s, and just after the track end | up to 300 s |
+| Not playing, display active | 5 s | 30 s |
+| Not playing, display dim or off | 10, 20, 40, then 60 s | 60, 120, 240, then 300 s |
+| No knob and no WebSocket client | 300 s | 300 s |
+
+A command or request from the knob that is newer than its last `availability` message also counts as an
+active display. Requests that the knob sends by itself do not count: `library_root`, and `refresh` with
+`-reconcile-` or `-boot-refresh-` in its `request_id`. When the display becomes active, or a command starts playback, the bridge checks at once instead of
+finishing a long wait. A connected WebSocket client counts as an active display. Rate limits always
+come first. `/health.polling.display` shows the display state in use.
+
 Spotify `429 Retry-After` cooldowns are tracked by endpoint group, so a playlist cooldown does not
 block `/me/player` now-playing refreshes.
 
@@ -236,10 +353,13 @@ and whether a state refresh/publish was forced.
 Useful tuning settings:
 
 ```dotenv
-POLL_INTERVAL_SECONDS=3
+POLL_INTERVAL_SECONDS=5
 SPOTIFY_BACKGROUND_POLL_INTERVAL_SECONDS=30
 SPOTIFY_PLAYLIST_POLL_INTERVAL_SECONDS=7200
 SPOTIFY_IDLE_POLL_INTERVAL_SECONDS=300
+SPOTIFY_QUIET_POLL_MAX_INTERVAL_SECONDS=60
+SPOTIFY_DISPLAY_OFF_POLL_INTERVAL_SECONDS=15
+SPOTIFY_QUIET_DEVICES_POLL_MAX_INTERVAL_SECONDS=300
 ACTIVE_CONSUMER_TTL_SECONDS=120
 DEBUG_TELEMETRY_MAX_EVENTS=50000
 DEBUG_TELEMETRY_RETENTION_SECONDS=604800
@@ -253,7 +373,7 @@ SPOTIFY_PRELOAD_NEXT_ENABLED=true
 SPOTIFY_PLAYLIST_SORT=spotify
 SPOTIFY_TRACK_END_REFRESH_PADDING_SECONDS=1
 COMMAND_FOLLOWUP_REFRESH_DELAYS_SECONDS=0.25,0.8
-COMMAND_FOLLOWUP_REFRESH_PROFILES_SECONDS=play=0.2,0.6;pause=0.2,0.6;play_pause=0.2,0.6;next=0.2,0.7,1.5;previous=0.2,0.7,1.5;select_source=0.3,0.9,1.8;play_library_item=0.3,0.9,1.8;save_current_track=0.2,0.6;unsave_current_track=0.2,0.6;transfer=0.3,0.9,1.8
+COMMAND_FOLLOWUP_REFRESH_PROFILES_SECONDS=play=0.2,0.6;pause=0.2,0.6;play_pause=0.2,0.6;next=0.2,0.7,1.5;previous=0.2,0.7,1.5;select_source=0.3,0.9,1.8;play_library_item=0.3,0.9,1.8;save_current_track=0.2,0.6;unsave_current_track=0.2,0.6;transfer=0.3,0.9,1.8;play_on_device=0.3,0.9,1.8,3.0
 ```
 
 `SPOTIFY_PLAYLIST_SORT=spotify` preserves Spotify's playlist order from `/me/playlists`.
@@ -332,7 +452,7 @@ Target device examples:
 ```bash
 curl http://localhost:8090/v1/target
 curl http://localhost:8090/v1/target/verify
-curl -X POST http://localhost:8090/v1/target \
+curl -X POST -H "X-API-Key: $BRIDGE_API_KEY" http://localhost:8090/v1/target \
   -H "content-type: application/json" \
   -d '{"device_name":"Living Room Speaker","transfer_playback":true,"play":true}'
 ```
@@ -349,12 +469,12 @@ volume-controllable, and not at zero volume.
 Control examples:
 
 ```bash
-curl -X POST http://localhost:8090/v1/control/pause
-curl -X POST http://localhost:8090/v1/control/next
-curl -X POST http://localhost:8090/v1/control/play \
+curl -X POST -H "X-API-Key: $BRIDGE_API_KEY" http://localhost:8090/v1/control/pause
+curl -X POST -H "X-API-Key: $BRIDGE_API_KEY" http://localhost:8090/v1/control/next
+curl -X POST -H "X-API-Key: $BRIDGE_API_KEY" http://localhost:8090/v1/control/play \
   -H "content-type: application/json" \
   -d '{"context_uri":"spotify:playlist:..."}'
-curl -X POST http://localhost:8090/v1/control/transfer \
+curl -X POST -H "X-API-Key: $BRIDGE_API_KEY" http://localhost:8090/v1/control/transfer \
   -H "content-type: application/json" \
   -d '{"device_id":"...","play":true}'
 ```
@@ -630,20 +750,36 @@ rotary/<device_id>/devices        retained, bridge -> knob
 rotary/<device_id>/status         retained, bridge -> knob
 rotary/<device_id>/request        non-retained, knob -> bridge
 rotary/<device_id>/request_result non-retained, bridge -> knob
-rotary/<device_id>/art/current/rgb565   retained binary RGB565, bridge -> knob
-rotary/<device_id>/art/next/rgb565      retained binary RGB565, bridge -> knob
-rotary/<device_id>/art/previous/rgb565  retained binary RGB565, bridge -> knob
+rotary/<device_id>/freshness      non-retained, age of the playback information, bridge -> knob
+rotary/<device_id>/art/current/rgb565   retained binary RGB565, only with MQTT_ART_ENABLED=true
+rotary/<device_id>/art/next/rgb565      retained binary RGB565, only with MQTT_ART_ENABLED=true
+rotary/<device_id>/art/previous/rgb565  retained binary RGB565, only with MQTT_ART_ENABLED=true
 ```
 
 The default `<device_id>` is `knob`; set `MQTT_KNOB_DEVICE_ID=kitchen` or another stable name for a
 specific device. `/health` includes `mqtt_topics` when MQTT is enabled.
+
+Covers over MQTT are off by default, because each one is about 253 KB and the knob loads them over
+HTTP. While they are off the topics are not advertised, and the bridge clears old retained covers once
+after it starts. The feature name `retained_rgb565_art` stays in the config, because existing firmware
+refuses a bridge without it.
+
+`freshness` is sent after a successful playback check, at most every 5 seconds, and at least every 30
+seconds while a knob is online:
+
+```json
+{ "schema_version": 2, "as_of_ms": 1700000000000, "next_check_s": 5, "ok": true }
+```
+
+It stays silent while Spotify checks fail or are overdue. The knob decides by the arrival time, so
+silence is what makes old information visible as old.
 
 The retained `control_state` message is a smaller retained payload for fast control surfaces. It
 includes play state, track identity/title/artist, context label, progress/duration, device
 id/name/type/active state/volume support, shuffle, and repeat. The richer retained `state` message
 uses the same fields as `/v1/knob/snapshot`, including `payload_hash`,
 `playback_hash`, `art_hash`, `context.display_name`, device capability flags, processed art URL, and
-MQTT art metadata. When MQTT is enabled, `art`, `next_track.art`, and `previous_track.art` can include
+MQTT art metadata. With `MQTT_ART_ENABLED=true`, `art`, `next_track.art`, and `previous_track.art` include
 `mqtt_topic` and `local_cache_path`. Low-power devices can subscribe to `art.mqtt_topic` and receive
 the final RGB565 bytes from the retained binary MQTT message instead of doing an HTTP fetch. The
 `local_cache_path` is mostly for bridge-local diagnostics or co-located consumers; LAN devices cannot
@@ -753,6 +889,46 @@ MQTT command examples:
 { "request_id": "knob-112", "type": "unsave_current_track", "track_uri": "spotify:track:..." }
 ```
 
+`select_source` and `play_library_item` can start directly on another speaker with an explicit
+`device_id` and `"transfer": true`:
+
+```json
+{ "request_id": "knob-113", "type": "select_source", "uri": "spotify:playlist:...", "device_id": "...", "transfer": true }
+```
+
+The bridge sends one Spotify call. If Spotify says that the speaker is not available, the bridge pauses
+other music, moves the session to the speaker and starts the source there. A start with a lost answer or
+a server error is repeated once, and the player is watched for 2 more seconds. If the source does not
+play then, the old music continues on its old speaker. All of this, from the pause on, takes at most
+10 seconds, also when Spotify limits requests. Any other refusal, such as a deleted playlist, moves nothing. The
+result is confirmed when both the wanted source and the wanted speaker are seen playing. The speaker
+also becomes the stored target.
+
+The knob gives up after 5 seconds. A command that is still running 4.3 seconds after it arrived gets
+this answer, and goes on:
+
+```json
+{ "ok": true, "phase": "accepted", "state_confirmed": false, "confirmation_reason": "deadline_reached" }
+```
+
+`phase` is `pending` when Spotify has not accepted the command yet. This is not a failure: the retained
+`state` and `status` messages show how it ends. No second result follows.
+
+Only a knob that understands this answer gets it: its last `availability` message has the `display`
+field, or the command has `"transfer": true`. Any other knob gets one result, when the command is done.
+
+A failed command or request carries `error_envelope.code`:
+
+| Code | Meaning |
+| --- | --- |
+| `spotify_busy` | Spotify limits requests or has a problem; try again later |
+| `device_gone` | the speaker is not available |
+| `not_connected` | the bridge cannot reach Spotify |
+| `needs_login` | the Spotify login is missing or expired |
+| `not_allowed` | Spotify or the speaker does not allow this |
+| `failed` | anything else, including a command that was not confirmed |
+| `invalid_payload` | the message itself was malformed; a programming error, not for the user |
+
 After a successful command, the bridge refreshes Spotify state and publishes an updated retained
 snapshot. `volume_set` is ignored with a successful command result when the current device reports
 `volume_control_supported: false`.
@@ -797,3 +973,63 @@ POST /v1/knob/command
 MQTT retained messages do not wake a deeply sleeping Wi-Fi device, but wake-up is fast: the knob
 connects, receives retained `config` and `state`, redraws only if hashes changed, and can go back to
 sleep after inactivity.
+
+## Home Assistant
+
+```dotenv
+HOME_ASSISTANT_DISCOVERY_ENABLED=true
+HOME_ASSISTANT_DISCOVERY_PREFIX=homeassistant
+```
+
+With MQTT enabled, Home Assistant then finds two devices by itself:
+
+- **Spotify knob**: battery, charging, Wi-Fi signal, online, firmware version, and the time of the last
+  report. These read the knob's own messages.
+- **Spotify bridge**: online (through an MQTT last will), Spotify connected, last successful check, last
+  error code, and buttons for play/pause, next and previous. The last error code stays until the next
+  error, so read it together with "Spotify connected".
+
+The buttons take the same guarded path as the knob. Remove sensors that you made by hand for the same
+topics, or they appear twice. Setting `HOME_ASSISTANT_DISCOVERY_ENABLED=false` and restarting removes
+all retained messages of this feature. Do that before you uninstall the bridge.
+
+### Speaker Suggestion
+
+Home Assistant can tell the bridge which speaker fits, on `local-spotify-bridge/suggested_speaker`
+(change it with `SPEAKER_SUGGESTION_TOPIC`). Publish it retained, so it survives a restart. The payload is
+a room or speaker name, or JSON with `device_id`, `device_name` or `room`. An empty payload clears it.
+
+```dotenv
+ROOM_SPEAKERS=kitchen=Kitchen speaker;office=Desk
+```
+
+A room is looked up in `ROOM_SPEAKERS` first, and then in the speaker names if exactly one contains it.
+The match comes first in the knob's device list with `"suggested": true`. Music is never moved.
+
+## Knob Firmware Updates
+
+```text
+GET /v1/firmware/m5-stopwatch/manifest.json
+GET /v1/firmware/m5-stopwatch/firmware.bin
+```
+
+The bridge hands out one signed package from `FIRMWARE_DIR`, by default `firmware/m5-stopwatch` next to
+the state file. It answers 404 without a package, and 409 when the manifest is malformed, too large, or
+does not match the size and SHA-256 of the binary. It does not check the signature; the knob does.
+
+Build a package on your own computer. The private key must stay outside every git repository, and never
+goes to the bridge or the knob:
+
+```bash
+pip install -e ".[firmware]"
+python scripts/firmware_manifest.py keygen --private-key ~/keys/knob-firmware.pem
+python scripts/firmware_manifest.py build --firmware firmware.bin --version 2026.07.14-1 \
+  --min-version 2026.07.01-1 --commit <firmware commit> --private-key ~/keys/knob-firmware.pem --output package/
+python scripts/firmware_manifest.py verify --package package/ --public-key <base64 public key>
+docker compose exec spotify-bridge mkdir -p /data/firmware/m5-stopwatch
+docker compose cp package/firmware.bin spotify-bridge:/data/firmware/m5-stopwatch/
+docker compose cp package/manifest.json spotify-bridge:/data/firmware/m5-stopwatch/
+```
+
+The signature covers the manifest without `signature`, written as JSON with sorted keys, no spaces and
+only ASCII characters.

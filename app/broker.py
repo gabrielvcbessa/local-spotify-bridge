@@ -4,12 +4,15 @@ import json
 import time
 from collections import OrderedDict, deque
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import WebSocket
 
 from .config import Settings
+from .errors import FAILED, INVALID_PAYLOAD, error_code_for_exception, error_envelope, exception_envelope
 from .models import PlaybackSnapshot, StateEnvelope
 from .telemetry import telemetry
 
@@ -78,6 +81,31 @@ def mqtt_activity_payload_summary(payload: str) -> dict[str, Any]:
     return summary
 
 
+# The knob gives up five seconds after sending. This leaves time for both ways over Wi-Fi.
+COMMAND_RESULT_DEADLINE_SECONDS = 4.3
+
+
+@dataclass
+class _CommandReply:
+    accepted: bool = False
+    sent: bool = False
+
+
+# Per task, so that a REST command running at the same time cannot speak for an MQTT command.
+_command_reply: ContextVar[_CommandReply | None] = ContextVar("command_reply", default=None)
+
+# Requests the knob sends by itself, also with a dark display. It names the reason in the request id:
+# "<device>-<reason>-<nonce>-<number>".
+_BACKGROUND_REQUEST_REASONS = ("-reconcile-", "-boot-refresh-")
+
+
+def is_background_request(summary: dict[str, Any]) -> bool:
+    if summary.get("type") == "library_root":
+        return True
+    request_id = summary.get("request_id") or ""
+    return summary.get("type") == "refresh" and any(reason in request_id for reason in _BACKGROUND_REQUEST_REASONS)
+
+
 class ConnectionBroker:
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
@@ -118,6 +146,17 @@ class ConnectionBroker:
         self._mqtt_retained_payloads: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._forward_transition_expected_until = 0.0
         self._lock = asyncio.Lock()
+        self._mqtt_topic_handlers: dict[str, Callable[[str, bool], Awaitable[None]]] = {}
+        self._background_tasks: set[asyncio.Future[None]] = set()
+        self._mqtt_connect_hooks: list[Callable[[], Awaitable[None]]] = []
+        self._mqtt_last_will: tuple[str, str] | None = None
+        self._display_active_handler: Callable[[], None] | None = None
+        self._knob_used_since_availability = False
+        self.last_mqtt_disconnect_monotonic: float | None = None
+        self.last_error_code: str | None = None
+        self.last_playback_check_at_ms: int | None = None
+        self.last_playback_check_monotonic: float | None = None
+        self.playback_check_ok: bool | None = None
 
     def set_mqtt_snapshot_factory(
         self,
@@ -140,6 +179,24 @@ class ConnectionBroker:
     ) -> None:
         self._mqtt_request_handler = handler
 
+    def add_mqtt_topic_handler(
+        self,
+        topic: str,
+        handler: Callable[[str, bool], Awaitable[None]],
+    ) -> None:
+        """Subscribe to one more topic. The handler gets the payload and whether it was retained."""
+        self._mqtt_topic_handlers[topic] = handler
+
+    def add_mqtt_connect_hook(self, hook: Callable[[], Awaitable[None]]) -> None:
+        """Run a coroutine on the event loop after every successful broker connection."""
+        self._mqtt_connect_hooks.append(hook)
+
+    def set_mqtt_last_will(self, topic: str, payload: str) -> None:
+        self._mqtt_last_will = (topic, payload)
+
+    def set_display_active_handler(self, handler: Callable[[], None]) -> None:
+        self._display_active_handler = handler
+
     async def start(self) -> None:
         if not self._settings.mqtt_enabled:
             return
@@ -153,6 +210,9 @@ class ConnectionBroker:
         client.on_connect = self._on_mqtt_connect
         client.on_disconnect = self._on_mqtt_disconnect
         client.on_message = self._on_mqtt_message
+        if self._mqtt_last_will is not None:
+            will_topic, will_payload = self._mqtt_last_will
+            client.will_set(will_topic, will_payload, qos=self._settings.mqtt_qos, retain=True)
         client.connect(self._settings.mqtt_host, self._settings.mqtt_port, 60)
         client.loop_start()
         self._mqtt_client = client
@@ -161,8 +221,18 @@ class ConnectionBroker:
 
     async def stop(self) -> None:
         if self._mqtt_client is not None:
-            self._mqtt_client.loop_stop()
+            if self._mqtt_last_will is not None and self.mqtt_connected:
+                # A clean disconnect discards the last will, so say goodbye explicitly.
+                will_topic, will_payload = self._mqtt_last_will
+                message = self._mqtt_client.publish(will_topic, will_payload, qos=self._settings.mqtt_qos, retain=True)
+                try:
+                    await asyncio.to_thread(message.wait_for_publish, 2)
+                except (RuntimeError, ValueError):
+                    pass
+            # Disconnect first: with an unanswered message, the network thread only ends after that.
             self._mqtt_client.disconnect()
+            stopping = asyncio.create_task(asyncio.to_thread(self._mqtt_client.loop_stop))
+            await asyncio.wait({stopping}, timeout=3)
             self._mqtt_client = None
             self._mqtt_loop = None
             self.mqtt_connected = False
@@ -321,6 +391,28 @@ class ConnectionBroker:
             return False
         return (datetime.now(UTC) - last_seen).total_seconds() <= ttl_seconds
 
+    def knob_display_state(self) -> str:
+        """What the knob last said about its display: "active", "dim" or "off".
+
+        Firmware without the field, and a knob that never reported, count as "active" so that they
+        keep the polling speed they always had.
+        """
+        if self._knob_used_since_availability:
+            # Somebody is using the knob, even if the message about its display got lost.
+            return "active"
+        availability = self.last_mqtt_availability
+        if not isinstance(availability, dict):
+            return "active"
+        if availability.get("online") is False:
+            activity = self.last_mqtt_activity or {}
+            return "off" if activity.get("source") == "availability" else "active"
+        display = availability.get("display")
+        return display if display in {"dim", "off"} else "active"
+
+    def viewer_display_state(self) -> str:
+        """Like knob_display_state, but a connected WebSocket client is always looking."""
+        return "active" if self.websocket_count > 0 else self.knob_display_state()
+
     def consumer_status(self, *, ttl_seconds: float) -> dict[str, Any]:
         mqtt_active = self.mqtt_availability_is_active(ttl_seconds=ttl_seconds)
         websocket_count = self.websocket_count
@@ -374,6 +466,7 @@ class ConnectionBroker:
 
     async def publish_if_changed(self, new_state: PlaybackSnapshot | None, *, force: bool = False) -> bool:
         self.mark_spotify_success()
+        self.mark_playback_check_succeeded()
         first_observation = not self._state_initialized
         track_changed = playback_track_changed(self.current_state, new_state)
         new_state = enrich_with_previous_track(
@@ -423,6 +516,17 @@ class ConnectionBroker:
     def mark_spotify_error(self, exc: Exception) -> None:
         self.last_poll_at = datetime.now(UTC).isoformat()
         self.last_spotify_error = str(exc)
+        code = error_code_for_exception(exc)
+        # Here a parsing problem means an unusable Spotify answer, not a bad client payload.
+        self.last_error_code = FAILED if code == INVALID_PAYLOAD else code
+
+    def mark_playback_check_succeeded(self) -> None:
+        self.last_playback_check_at_ms = int(time.time() * 1000)
+        self.last_playback_check_monotonic = time.monotonic()
+        self.playback_check_ok = True
+
+    def mark_playback_check_failed(self) -> None:
+        self.playback_check_ok = False
 
     async def publish(self, event: str, state: PlaybackSnapshot | None, *, force_mqtt: bool = False) -> None:
         envelope = StateEnvelope(event=event, state=state, version=self._version)
@@ -505,21 +609,52 @@ class ConnectionBroker:
         client.subscribe(self.mqtt_topic("command"), qos=self._settings.mqtt_qos)
         client.subscribe(self.mqtt_topic("request"), qos=self._settings.mqtt_qos)
         client.subscribe(self.mqtt_topic("availability"), qos=self._settings.mqtt_qos)
+        for topic in self._mqtt_topic_handlers:
+            client.subscribe(topic, qos=self._settings.mqtt_qos)
+        if self._mqtt_loop is not None:
+            self._mqtt_loop.call_soon_threadsafe(self._schedule_connect_hooks)
+
+    def _schedule_connect_hooks(self) -> None:
+        for hook in self._mqtt_connect_hooks:
+            self._spawn(hook())
+
+    def _spawn(self, coroutine: Awaitable[None]) -> None:
+        task = asyncio.ensure_future(coroutine)
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
 
     def _on_mqtt_disconnect(self, _client, _userdata, _disconnect_flags, reason_code, _properties) -> None:
         self.mqtt_connected = False
         self.last_mqtt_disconnect_at = datetime.now(UTC).isoformat()
+        self.last_mqtt_disconnect_monotonic = time.monotonic()
         self.last_mqtt_disconnect_reason = str(reason_code)
 
     def _on_mqtt_message(self, _, __, message) -> None:
         if self._mqtt_loop is None:
             return
-        payload = bytes(message.payload).decode("utf-8")
+        # An exception here would end the MQTT network thread, so never fail on odd bytes.
+        payload = bytes(message.payload).decode("utf-8", errors="replace")
+        retained = bool(getattr(message, "retain", False))
+        received_at = time.monotonic()
         self._mqtt_loop.call_soon_threadsafe(
-            lambda: asyncio.create_task(self._handle_mqtt_message(message.topic, payload))
+            lambda: self._spawn(
+                self._handle_mqtt_message(message.topic, payload, retained=retained, received_at=received_at)
+            )
         )
 
-    async def _handle_mqtt_message(self, topic: str, payload: str) -> None:
+    async def _handle_mqtt_message(
+        self,
+        topic: str,
+        payload: str,
+        *,
+        retained: bool = False,
+        received_at: float | None = None,
+    ) -> None:
+        extra_handler = self._mqtt_topic_handlers.get(topic)
+        if extra_handler is not None:
+            await extra_handler(payload, retained)
+            return
+        previous_display = self.knob_display_state()
         if topic == self.mqtt_topic("availability"):
             try:
                 availability = json.loads(payload)
@@ -527,27 +662,105 @@ class ConnectionBroker:
             except json.JSONDecodeError:
                 self.last_mqtt_availability = {"value": payload}
             self.last_mqtt_availability_at = datetime.now(UTC).isoformat()
+            self._knob_used_since_availability = False
             self.mark_mqtt_activity(source="availability", payload=self.last_mqtt_availability)
+            self._report_display_change(previous_display)
             return
         if topic == self.mqtt_topic("request"):
-            self.mark_mqtt_activity(source="request", payload=mqtt_activity_payload_summary(payload))
+            summary = mqtt_activity_payload_summary(payload)
+            self.mark_mqtt_activity(source="request", payload=summary)
+            if not is_background_request(summary):
+                self._knob_used_since_availability = True
+            self._report_display_change(previous_display)
             await self._handle_mqtt_rpc(payload, self._mqtt_request_handler, self.mqtt_topic("request_result"), "request")
             return
         if topic != self.mqtt_topic("command"):
             return
 
-        self.mark_mqtt_activity(source="command", payload=mqtt_activity_payload_summary(payload))
+        received_at = time.monotonic() if received_at is None else received_at
+        summary = mqtt_activity_payload_summary(payload)
+        self.mark_mqtt_activity(source="command", payload=summary)
+        self._knob_used_since_availability = True
+        self._report_display_change(previous_display)
         self._mqtt_command_generation += 1
         generation = self._mqtt_command_generation
         is_volume_command = mqtt_payload_type(payload) == "volume_set"
         if is_volume_command:
             self._latest_volume_generation = generation
 
+        reply = _CommandReply()
+        early_answer = self._understands_early_answer(payload)
+
+        async def run() -> None:
+            _command_reply.set(reply)
+            async with self._mqtt_command_lock:
+                handler = self._mqtt_command_handler
+                if is_volume_command and generation != self._latest_volume_generation:
+                    handler = superseded_volume_handler
+                await self._handle_mqtt_rpc(
+                    payload, handler, self.mqtt_topic("command_result"), "command", reply=reply
+                )
+
+        if not early_answer:
+            await run()
+            return
+        work = asyncio.ensure_future(run())
+        remaining = received_at + COMMAND_RESULT_DEADLINE_SECONDS - time.monotonic()
+        done, _ = await asyncio.wait({work}, timeout=max(0.0, remaining))
+        if not done:
+            # The knob is about to give up. The command goes on, and the retained state shows its end.
+            reply.sent = True
+            await self._publish_unconfirmed_result(payload, reply, received_at)
+        await work
+
+    def _understands_early_answer(self, payload: str) -> bool:
+        """Older firmware shows an unconfirmed answer as an error, so it gets only the final one."""
+        if isinstance(self.last_mqtt_availability, dict) and "display" in self.last_mqtt_availability:
+            return True
+        try:
+            command = json.loads(payload)
+        except json.JSONDecodeError:
+            return False
+        return isinstance(command, dict) and command.get("transfer") is True
+
+    async def _publish_unconfirmed_result(self, payload: str, reply: "_CommandReply", received_at: float) -> None:
+        summary = mqtt_activity_payload_summary(payload)
+        await self._publish_mqtt_rpc_response(
+            self.mqtt_topic("command_result"),
+            {
+                "ok": True,
+                "request_id": summary.get("request_id"),
+                "command": summary.get("type"),
+                "phase": "accepted" if reply.accepted else "pending",
+                "state_confirmed": False,
+                "confirmation_reason": "deadline_reached",
+                "state_version": self.version,
+                "latency_ms": round((time.monotonic() - received_at) * 1000, 3),
+            },
+        )
+
+    def mark_mqtt_command_accepted(self) -> None:
+        """Spotify took this command; only the confirmation is still missing."""
+        reply = _command_reply.get()
+        if reply is not None:
+            reply.accepted = True
+
+    def _report_display_change(self, previous_display: str) -> None:
+        if (
+            self._display_active_handler is not None
+            and previous_display != "active"
+            and self.knob_display_state() == "active"
+        ):
+            self._display_active_handler()
+
+    async def execute_command(self, command: dict[str, Any], *, result_topic: str) -> None:
+        """Run a command from another MQTT source through the knob's command path.
+
+        It waits for the same lock and gets the same guards and confirmation, but it does not count
+        as knob activity and the answer goes to its own topic.
+        """
         async with self._mqtt_command_lock:
-            handler = self._mqtt_command_handler
-            if is_volume_command and generation != self._latest_volume_generation:
-                handler = superseded_volume_handler
-            await self._handle_mqtt_rpc(payload, handler, self.mqtt_topic("command_result"), "command")
+            await self._handle_mqtt_rpc(json.dumps(command), self._mqtt_command_handler, result_topic, "command")
 
     async def _handle_mqtt_rpc(
         self,
@@ -555,7 +768,11 @@ class ConnectionBroker:
         handler: Callable[[dict[str, Any]], Awaitable[dict[str, Any] | None]] | None,
         result_topic: str,
         label: str,
+        *,
+        reply: "_CommandReply | None" = None,
     ) -> None:
+        if reply is None:
+            reply = _CommandReply()
         if handler is None:
             return
         message: dict[str, Any] | None = None
@@ -569,7 +786,8 @@ class ConnectionBroker:
             cached = self.cached_mqtt_rpc_result(label, message.get("request_id"))
             if cached is not None:
                 response = cached
-                await self._publish_mqtt_rpc_response(result_topic, response)
+                if not reply.sent:
+                    await self._publish_mqtt_rpc_response(result_topic, response)
                 if label == "command":
                     self.mark_mqtt_command_result(response)
                 self.mark_mqtt_rpc_history(label=label, payload=message, response=response)
@@ -586,8 +804,15 @@ class ConnectionBroker:
                 response.update(result)
             else:
                 response["result"] = result
+            if response.get("ok") is False and not isinstance(response.get("error_envelope"), dict):
+                response["error_envelope"] = error_envelope(
+                    FAILED,
+                    str(response.get("error") or response.get("reason") or "command failed"),
+                    error_type="CommandNotConfirmed",
+                    source=f"mqtt_{label}",
+                )
         except Exception as exc:
-            response = {"ok": False, "error": str(exc), "error_envelope": mqtt_error_envelope(exc, label=label)}
+            response = {"ok": False, "error": str(exc), "error_envelope": exception_envelope(exc, source=f"mqtt_{label}")}
             if message is not None:
                 response["request_id"] = message.get("request_id")
                 response[label] = message.get("type")
@@ -600,11 +825,14 @@ class ConnectionBroker:
         response["completed_at"] = completed_at.isoformat()
         response["latency_ms"] = round((completed_at - received_at).total_seconds() * 1000, 3)
         self.remember_mqtt_rpc_result(label, response)
+        if isinstance(response.get("error_envelope"), dict):
+            self.last_error_code = response["error_envelope"].get("code") or self.last_error_code
         if label == "command":
             self.mark_mqtt_command_result(response)
         self.mark_mqtt_rpc_history(label=label, payload=message, response=response)
 
-        await self._publish_mqtt_rpc_response(result_topic, response)
+        if not reply.sent:
+            await self._publish_mqtt_rpc_response(result_topic, response)
 
     async def _publish_mqtt_rpc_response(self, result_topic: str, response: dict[str, Any]) -> None:
         if self._mqtt_client is not None:
@@ -634,6 +862,24 @@ class ConnectionBroker:
         if self._mqtt_client is None:
             return
         self._publish_mqtt_bytes(self.mqtt_topic(topic_key), payload, retain=True)
+
+    def publish_mqtt_text(self, topic: str, payload: str, *, retain: bool, qos: int | None = None) -> None:
+        """Publish a small payload without retained deduplication; an empty retained one clears a topic."""
+        if self._mqtt_client is None:
+            return
+        qos = self._settings.mqtt_qos if qos is None else qos
+        self._mqtt_client.publish(topic, payload, qos=qos, retain=retain)
+        if retain:
+            self._mqtt_payload_fingerprints.pop(topic, None)
+        telemetry.record_mqtt_publish(
+            topic=topic,
+            payload_kind="text",
+            payload_bytes=len(payload.encode()),
+            retain=retain,
+            qos=qos,
+            published=True,
+            detail=payload,
+        )
 
     def _publish_mqtt_json(self, topic: str, payload: dict[str, Any], *, retain: bool, force: bool = False) -> bool:
         if self._mqtt_client is None:
@@ -796,17 +1042,6 @@ async def superseded_volume_handler(_: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def mqtt_error_envelope(exc: Exception, *, label: str) -> dict[str, Any]:
-    error_type = type(exc).__name__
-    code = "invalid_payload" if isinstance(exc, (json.JSONDecodeError, ValueError, TypeError)) else "handler_error"
-    return {
-        "code": code,
-        "type": error_type,
-        "message": str(exc),
-        "source": f"mqtt_{label}",
-    }
-
-
 def strip_mqtt_volatile_fields(value: Any) -> Any:
     if isinstance(value, dict):
         return {
@@ -952,58 +1187,28 @@ def playback_album_uri(state: PlaybackSnapshot) -> str | None:
 
 
 class ActivityAwarePoller:
-    """Waits between polls, cutting an idle wait short when a consumer returns."""
+    """Waits between polls and reacts when the reason for the wait changes.
+
+    A wait gets shorter when a consumer returns, when the knob display turns on, or when playback
+    starts. It never gets longer once started. Shortening respects the Spotify rate limit backoff.
+    """
 
     _interval_seconds: float
     _interval_strategy: Callable[[float], float] | None
+    _idle_interval_seconds: float | None
     _active_strategy: Callable[[], bool] | None
+    _display_strategy: Callable[[], str] | None
+    _quiet_max_interval_seconds: float | None
     _activity_check_seconds: float
 
-    def _next_interval_seconds(self) -> float:
-        raise NotImplementedError
-
-    async def _wait_for_next_poll(self) -> None:
-        loop = asyncio.get_running_loop()
-        started_at = loop.time()
-        was_active = self._active_strategy is None or self._active_strategy()
-        deadline = started_at + self._next_interval_seconds()
-        while (remaining := deadline - loop.time()) > 0:
-            if was_active:
-                await asyncio.sleep(remaining)
-                return
-            await asyncio.sleep(min(remaining, self._activity_check_seconds))
-            if self._active_strategy is not None and self._active_strategy():
-                was_active = True
-                resume_at = started_at + self._interval_seconds
-                if self._interval_strategy is not None:
-                    backoff = self._interval_strategy(self._interval_seconds)
-                    if backoff > self._interval_seconds:
-                        resume_at = max(resume_at, loop.time() + backoff)
-                deadline = min(deadline, resume_at)
-
-
-class StatePoller(ActivityAwarePoller):
-    def __init__(
-        self,
-        fetch_state: Callable[[], Awaitable[PlaybackSnapshot | None]],
-        broker: ConnectionBroker,
-        interval_seconds: float,
-        interval_strategy: Callable[[float], float] | None = None,
-        idle_interval_seconds: float | None = None,
-        active_strategy: Callable[[], bool] | None = None,
-        track_end_refresh_padding_seconds: float = 0.0,
-        activity_check_seconds: float = 1.0,
-    ) -> None:
-        self._fetch_state = fetch_state
-        self._broker = broker
-        self._interval_seconds = interval_seconds
-        self._interval_strategy = interval_strategy
-        self._idle_interval_seconds = idle_interval_seconds
-        self._active_strategy = active_strategy
-        self._activity_check_seconds = activity_check_seconds
-        self._track_end_refresh_padding_seconds = track_end_refresh_padding_seconds
+    def _init_waiting(self) -> None:
         self._task: asyncio.Task[None] | None = None
         self._stopped = asyncio.Event()
+        self._wake: asyncio.Event | None = None
+        self._wake_requested = False
+        self._next_poll_at: float | None = None
+        self._last_poll_started_at: float | None = None
+        self._quiet_polls = 0
 
     def start(self) -> None:
         if self._task is None:
@@ -1019,19 +1224,49 @@ class StatePoller(ActivityAwarePoller):
                 pass
             self._task = None
 
-    async def poll_once(self) -> bool:
-        state = await self._fetch_state()
-        return await self._broker.publish_if_changed(state)
+    @property
+    def alive(self) -> bool:
+        return self._task is not None and not self._task.done()
+
+    def next_check_in_seconds(self) -> float:
+        """Seconds until the next planned poll; zero or less when it is due or running."""
+        if self._next_poll_at is None:
+            return 0.0
+        return self._next_poll_at - time.monotonic()
+
+    def request_immediate_check(self) -> None:
+        self._wake_requested = True
+        if self._wake is not None:
+            self._wake.set()
 
     async def _run(self) -> None:
-        while not self._stopped.is_set():
-            try:
-                await self.poll_once()
-            except Exception as exc:
-                self._broker.mark_spotify_error(exc)
-                # Keep the local bridge alive if Spotify is briefly unavailable.
-                pass
-            await self._wait_for_next_poll()
+        raise NotImplementedError
+
+    def _is_quiet(self) -> bool:
+        """True when nobody is looking and nothing is expected to change."""
+        return False
+
+    def _note_poll_finished(self) -> None:
+        self._quiet_polls = self._quiet_polls + 1 if self._is_quiet() else 0
+
+    def _consumers_active(self) -> bool:
+        return self._active_strategy is None or self._active_strategy()
+
+    def _display(self) -> str:
+        return "active" if self._display_strategy is None else self._display_strategy()
+
+    def _base_interval_seconds(self) -> float:
+        interval = self._interval_seconds
+        if self._idle_interval_seconds is not None and not self._consumers_active():
+            return max(interval, self._idle_interval_seconds)
+        if self._quiet_max_interval_seconds is not None and self._is_quiet():
+            stepped = interval * 2 ** min(self._quiet_polls, 16)
+            return max(interval, min(stepped, self._quiet_max_interval_seconds))
+        return interval
+
+    def current_interval_seconds(self) -> float:
+        """The wait that fits the present situation, before any rate limit backoff."""
+        return self._base_interval_seconds()
 
     def _next_interval_seconds(self) -> float:
         interval = self._base_interval_seconds()
@@ -1039,16 +1274,116 @@ class StatePoller(ActivityAwarePoller):
             return interval
         return max(interval, self._interval_strategy(interval))
 
+    def _wait_anchor(self, started_at: float) -> float:
+        return started_at
+
+    def _allowed_from(self, resume_at: float, interval: float, now: float) -> float:
+        """Push a shortened wait back when the rate limiter currently asks for a slower pace."""
+        if self._interval_strategy is None:
+            return resume_at
+        backoff = self._interval_strategy(interval)
+        return max(resume_at, now + backoff) if backoff > interval else resume_at
+
+    def _on_wait_started(self) -> None:
+        pass
+
+    async def _wait_for_next_poll(self) -> None:
+        if self._wake is None:
+            self._wake = asyncio.Event()
+        started_at = time.monotonic()
+        interval = self._base_interval_seconds()
+        self._next_poll_at = started_at + self._next_interval_seconds()
+        self._on_wait_started()
+        while (remaining := self._next_poll_at - time.monotonic()) > 0:
+            self._wake.clear()
+            if not self._wake_requested:
+                try:
+                    await asyncio.wait_for(self._wake.wait(), min(remaining, self._activity_check_seconds))
+                except TimeoutError:
+                    pass
+            now = time.monotonic()
+            if self._wake_requested:
+                self._wake_requested = False
+                # Leave a short gap, so a flickering display cannot turn into a request storm.
+                last_poll = self._last_poll_started_at or started_at
+                resume_at = last_poll + min(1.0, self._interval_seconds)
+                self._next_poll_at = min(
+                    self._next_poll_at, self._allowed_from(resume_at, self._interval_seconds, now)
+                )
+            current = self._base_interval_seconds()
+            if current < interval:
+                interval = current
+                resume_at = self._wait_anchor(started_at) + current
+                self._next_poll_at = min(self._next_poll_at, self._allowed_from(resume_at, current, now))
+
+
+class StatePoller(ActivityAwarePoller):
+    def __init__(
+        self,
+        fetch_state: Callable[[], Awaitable[PlaybackSnapshot | None]],
+        broker: ConnectionBroker,
+        interval_seconds: float,
+        interval_strategy: Callable[[float], float] | None = None,
+        idle_interval_seconds: float | None = None,
+        active_strategy: Callable[[], bool] | None = None,
+        track_end_refresh_padding_seconds: float = 0.0,
+        activity_check_seconds: float = 1.0,
+        display_strategy: Callable[[], str] | None = None,
+        quiet_max_interval_seconds: float | None = None,
+        display_off_interval_seconds: float | None = None,
+        on_poll_settled: Callable[[], None] | None = None,
+    ) -> None:
+        self._fetch_state = fetch_state
+        self._broker = broker
+        self._interval_seconds = interval_seconds
+        self._interval_strategy = interval_strategy
+        self._idle_interval_seconds = idle_interval_seconds
+        self._active_strategy = active_strategy
+        self._activity_check_seconds = activity_check_seconds
+        self._track_end_refresh_padding_seconds = track_end_refresh_padding_seconds
+        self._display_strategy = display_strategy
+        self._quiet_max_interval_seconds = quiet_max_interval_seconds
+        self._display_off_interval_seconds = display_off_interval_seconds
+        self._on_poll_settled = on_poll_settled
+        self._init_waiting()
+
+    async def poll_once(self) -> bool:
+        state = await self._fetch_state()
+        return await self._broker.publish_if_changed(state)
+
+    async def _run(self) -> None:
+        while not self._stopped.is_set():
+            self._last_poll_started_at = time.monotonic()
+            try:
+                await self.poll_once()
+            except Exception as exc:
+                # Keep the local bridge alive if Spotify is briefly unavailable.
+                self._broker.mark_spotify_error(exc)
+                self._broker.mark_playback_check_failed()
+            self._note_poll_finished()
+            await self._wait_for_next_poll()
+
+    def _on_wait_started(self) -> None:
+        if self._on_poll_settled is not None:
+            self._on_poll_settled()
+
+    def _wait_anchor(self, started_at: float) -> float:
+        # A command may have refreshed the state during the wait; count from that newer check.
+        return max(started_at, self._broker.last_playback_check_monotonic or started_at)
+
+    def _is_playing(self) -> bool:
+        return bool(self._broker.current_state and self._broker.current_state.is_playing)
+
+    def _is_quiet(self) -> bool:
+        return not self._is_playing() and self._display() != "active"
+
     def _base_interval_seconds(self) -> float:
-        if self._idle_interval_seconds is None or self._active_strategy is None:
-            interval = self._interval_seconds
-            consumers_active = True
-        else:
-            consumers_active = self._active_strategy()
-            interval = self._interval_seconds if consumers_active else max(self._interval_seconds, self._idle_interval_seconds)
-        if consumers_active:
-            interval = min(interval, self._track_end_interval_seconds() or interval)
-        return interval
+        interval = super()._base_interval_seconds()
+        if self._idle_interval_seconds is not None and not self._consumers_active():
+            return interval
+        if self._display_off_interval_seconds is not None and self._is_playing() and self._display() == "off":
+            interval = max(interval, self._display_off_interval_seconds)
+        return min(interval, self._track_end_interval_seconds() or interval)
 
     def _track_end_interval_seconds(self) -> float | None:
         state = self._broker.current_state
@@ -1077,6 +1412,8 @@ class PeriodicPoller(ActivityAwarePoller):
         idle_interval_seconds: float | None = None,
         active_strategy: Callable[[], bool] | None = None,
         activity_check_seconds: float = 1.0,
+        display_strategy: Callable[[], str] | None = None,
+        quiet_max_interval_seconds: float | None = None,
     ) -> None:
         self._task_callback = task
         self._interval_seconds = interval_seconds
@@ -1085,42 +1422,23 @@ class PeriodicPoller(ActivityAwarePoller):
         self._idle_interval_seconds = idle_interval_seconds
         self._active_strategy = active_strategy
         self._activity_check_seconds = activity_check_seconds
-        self._task: asyncio.Task[None] | None = None
-        self._stopped = asyncio.Event()
-
-    def start(self) -> None:
-        if self._task is None:
-            self._task = asyncio.create_task(self._run())
-
-    async def stop(self) -> None:
-        self._stopped.set()
-        if self._task is not None:
-            self._task.cancel()
-            try:
-                await self._task
-            except asyncio.CancelledError:
-                pass
-            self._task = None
+        self._display_strategy = display_strategy
+        self._quiet_max_interval_seconds = quiet_max_interval_seconds
+        self._init_waiting()
 
     async def poll_once(self) -> None:
         await self._task_callback()
 
     async def _run(self) -> None:
         while not self._stopped.is_set():
+            self._last_poll_started_at = time.monotonic()
             try:
                 await self.poll_once()
             except Exception as exc:
                 if self._error_handler is not None:
                     self._error_handler(exc)
+            self._note_poll_finished()
             await self._wait_for_next_poll()
 
-    def _next_interval_seconds(self) -> float:
-        interval = self._base_interval_seconds()
-        if self._interval_strategy is None:
-            return interval
-        return max(interval, self._interval_strategy(interval))
-
-    def _base_interval_seconds(self) -> float:
-        if self._idle_interval_seconds is None or self._active_strategy is None:
-            return self._interval_seconds
-        return self._interval_seconds if self._active_strategy() else max(self._interval_seconds, self._idle_interval_seconds)
+    def _is_quiet(self) -> bool:
+        return self._display() != "active"

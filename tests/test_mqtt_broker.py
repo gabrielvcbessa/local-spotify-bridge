@@ -1103,3 +1103,36 @@ def test_broker_active_consumers_ignores_stale_or_offline_mqtt_activity():
     broker.mark_mqtt_activity(source="availability", payload={"online": False})
 
     assert not broker.has_active_consumers(ttl_seconds=120)
+
+
+@pytest.mark.asyncio
+async def test_stop_does_not_hang_when_the_mqtt_server_stops_answering():
+    import socket
+    import threading
+    import time
+
+    server = socket.create_server(("127.0.0.1", 0))
+
+    def accept_and_go_silent():
+        connection, _ = server.accept()
+        connection.recv(1024)
+        connection.sendall(b"\x20\x02\x00\x00")
+        finished.wait(20)
+        connection.close()
+
+    finished = threading.Event()
+    threading.Thread(target=accept_and_go_silent, daemon=True).start()
+    broker = ConnectionBroker(
+        Settings(MQTT_ENABLED=True, MQTT_HOST="127.0.0.1", MQTT_PORT=server.getsockname()[1], _env_file=None)
+    )
+    broker.set_mqtt_last_will("bridge/availability", "offline")
+    await broker.start()
+    while not broker.mqtt_connected:
+        await asyncio.sleep(0.01)
+
+    started_at = time.monotonic()
+    await broker.stop()
+
+    assert time.monotonic() - started_at < 6
+    finished.set()
+    server.close()

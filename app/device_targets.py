@@ -1,0 +1,320 @@
+"""Device list, target speaker and the readiness checks before a live command."""
+
+from datetime import UTC, datetime
+from typing import Any
+
+from fastapi import HTTPException
+
+from . import knob_state, runtime
+from .knob_mqtt import devices_payload, envelope
+from .spotify import SpotifyClient
+from .store import TargetDevice
+
+
+cached_devices: list[dict[str, Any]] | None = None
+
+
+class TargetNotReadyForLiveControl(ValueError):
+    def __init__(self, command_type: str, readiness: dict[str, Any]) -> None:
+        risks = readiness.get("risks", [])
+        risk_text = ",".join(str(risk) for risk in risks) if isinstance(risks, list) and risks else "unknown"
+        super().__init__(f"{command_type} target is not ready for live control: {risk_text}")
+        self.command_type = command_type
+        self.readiness = readiness
+
+
+async def verified_live_control_device_id(
+    client: SpotifyClient,
+    explicit_device_id_value: Any,
+    *,
+    command_type: str,
+) -> str | None:
+    explicit = explicit_device_id(explicit_device_id_value)
+    if explicit:
+        return explicit
+    target = runtime.store.get_target_device()
+    if target is None:
+        return None
+    return await effective_live_control_device_id(client, target, command_type=command_type)
+
+
+async def rest_live_control_device_id(
+    client: SpotifyClient,
+    explicit_device_id_value: Any,
+    *,
+    command_type: str,
+) -> str | None:
+    try:
+        return await verified_live_control_device_id(client, explicit_device_id_value, command_type=command_type)
+    except TargetNotReadyForLiveControl as exc:
+        await knob_state.publish_mqtt_status(command_type=command_type, command_ok=False, command_error=str(exc), force_publish=True)
+        raise HTTPException(status_code=409, detail={"message": str(exc), "readiness": exc.readiness}) from exc
+
+
+async def command_device_id(client: SpotifyClient, explicit_device_id: str | None) -> str | None:
+    return await client.resolve_target_device_id(explicit_device_id, runtime.store.get_target_device())
+
+
+def explicit_device_id(value: Any) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+async def current_devices(client: SpotifyClient, *, refresh: bool = False) -> list[dict[str, Any]]:
+    global cached_devices
+    if cached_devices is not None and not refresh:
+        return cached_devices
+
+    payload = await client.devices()
+    devices = payload.get("devices", []) if isinstance(payload, dict) else []
+    cached_devices = devices
+    return devices
+
+
+def active_device_id(devices: list[dict[str, Any]]) -> str | None:
+    for device in devices:
+        if device.get("is_active"):
+            device_id = device.get("id")
+            return device_id if isinstance(device_id, str) else None
+    return None
+
+
+def active_device_from_list(devices: list[dict[str, Any]]) -> dict[str, Any] | None:
+    for device in devices:
+        if device.get("is_active"):
+            return device
+    return None
+
+
+def target_device_from_list(devices: list[dict[str, Any]], target: TargetDevice) -> dict[str, Any] | None:
+    if target.device_id:
+        for device in devices:
+            if device.get("id") == target.device_id:
+                return device
+    if target.device_name:
+        target_name = target.device_name.casefold()
+        for device in devices:
+            if str(device.get("name", "")).casefold() == target_name:
+                return device
+    return None
+
+
+def target_device_readiness_from_devices(
+    target: TargetDevice | None,
+    devices: list[dict[str, Any]] | None,
+    *,
+    checked_at: str,
+) -> dict[str, Any]:
+    if target is None:
+        return {
+            "checked_at": checked_at,
+            "last_update_at": checked_at,
+            "source": "cached_devices" if devices is not None else "unavailable",
+            "target": None,
+            "resolved_device_id": None,
+            "safe_for_live_control": False,
+            "ready_for_live_control": False,
+            "playback_ready_for_live_control": False,
+            "active": False,
+            "restricted": False,
+            "volume_control_supported": False,
+            "muted_or_zero_volume": False,
+            "risks": ["target_not_configured"],
+        }
+    if devices is None:
+        return {
+            "checked_at": checked_at,
+            "last_update_at": checked_at,
+            "source": "unavailable",
+            "target": target.model_dump(mode="json"),
+            "resolved_device_id": None,
+            "safe_for_live_control": False,
+            "ready_for_live_control": False,
+            "playback_ready_for_live_control": False,
+            "active": False,
+            "restricted": False,
+            "volume_control_supported": False,
+            "muted_or_zero_volume": False,
+            "risks": ["devices_not_cached"],
+            "device": None,
+        }
+
+    device = target_device_from_list(devices, target)
+    risks: list[str] = []
+    if device is None:
+        risks.append("target_not_found")
+    device_id = device.get("id") if isinstance(device, dict) else None
+    if not device_id:
+        risks.append("missing_device_id")
+    if isinstance(device, dict) and device.get("is_restricted"):
+        risks.append("restricted_device")
+    if isinstance(device, dict) and not device.get("is_active"):
+        risks.append("inactive_device")
+    if isinstance(device, dict) and not device.get("supports_volume"):
+        risks.append("volume_unavailable")
+    muted_or_zero_volume = isinstance(device, dict) and device.get("supports_volume") and device.get("volume_percent") == 0
+    if muted_or_zero_volume:
+        risks.append("zero_volume")
+
+    safe_for_live_control = bool(device_id) and "restricted_device" not in risks
+    playback_ready_for_live_control = safe_for_live_control and "inactive_device" not in risks
+    ready_for_live_control = safe_for_live_control and not any(
+        risk in risks for risk in ("inactive_device", "volume_unavailable", "zero_volume")
+    )
+    return {
+        "checked_at": checked_at,
+        "last_update_at": checked_at,
+        "source": "cached_devices",
+        "target": target.model_dump(mode="json"),
+        "resolved_device_id": device_id if isinstance(device_id, str) else None,
+        "safe_for_live_control": safe_for_live_control,
+        "ready_for_live_control": ready_for_live_control,
+        "playback_ready_for_live_control": playback_ready_for_live_control,
+        "active": bool(device.get("is_active")) if isinstance(device, dict) else False,
+        "restricted": bool(device.get("is_restricted")) if isinstance(device, dict) else False,
+        "volume_control_supported": bool(device.get("supports_volume")) if isinstance(device, dict) else False,
+        "muted_or_zero_volume": bool(muted_or_zero_volume),
+        "risks": risks,
+        "device": {
+            "id": device.get("id"),
+            "name": device.get("name"),
+            "type": device.get("type"),
+            "is_active": bool(device.get("is_active")),
+            "is_restricted": bool(device.get("is_restricted")),
+            "volume_control_supported": bool(device.get("supports_volume")),
+            "volume_percent": device.get("volume_percent"),
+        }
+        if isinstance(device, dict)
+        else None,
+    }
+
+
+def cached_target_readiness(target: TargetDevice | None) -> dict[str, Any]:
+    return target_device_readiness_from_devices(
+        target,
+        cached_devices,
+        checked_at=datetime.now(UTC).isoformat(),
+    )
+
+
+def active_playback_fallback_readiness(
+    target: TargetDevice | None,
+    devices: list[dict[str, Any]] | None,
+    *,
+    checked_at: str,
+) -> dict[str, Any] | None:
+    if target is None or devices is None:
+        return None
+    target_readiness = target_device_readiness_from_devices(target, devices, checked_at=checked_at)
+    risks = target_readiness.get("risks", [])
+    if "inactive_device" not in risks or any(risk in risks for risk in ("target_not_found", "missing_device_id", "restricted_device")):
+        return None
+    active_device = active_device_from_list(devices)
+    active_id = active_device.get("id") if isinstance(active_device, dict) else None
+    if not isinstance(active_id, str) or not active_id:
+        return None
+    if active_device.get("is_restricted"):
+        return None
+    fallback_target = TargetDevice(device_id=active_id, device_name=active_device.get("name") if isinstance(active_device.get("name"), str) else None)
+    readiness = target_device_readiness_from_devices(fallback_target, devices, checked_at=checked_at)
+    readiness["source"] = "active_playback_fallback"
+    readiness["configured_target"] = target.model_dump(mode="json")
+    readiness["fallback_reason"] = "configured_target_inactive"
+    return readiness
+
+
+def effective_cached_target_readiness(target: TargetDevice | None) -> dict[str, Any]:
+    checked_at = datetime.now(UTC).isoformat()
+    fallback = active_playback_fallback_readiness(target, cached_devices, checked_at=checked_at)
+    if fallback is not None:
+        return fallback
+    return target_device_readiness_from_devices(target, cached_devices, checked_at=checked_at)
+
+
+async def target_device_readiness(
+    client: SpotifyClient,
+    target: TargetDevice | None,
+    *,
+    refresh: bool,
+) -> dict[str, Any]:
+    checked_at = datetime.now(UTC).isoformat()
+    devices = await current_devices(client, refresh=refresh)
+    return target_device_readiness_from_devices(target, devices, checked_at=checked_at)
+
+
+async def effective_live_control_device_id(client: SpotifyClient, target: TargetDevice, *, command_type: str) -> str | None:
+    checked_at = datetime.now(UTC).isoformat()
+    devices = await current_devices(client, refresh=True)
+    readiness = target_device_readiness_from_devices(target, devices, checked_at=checked_at)
+    if readiness.get("ready_for_live_control", False):
+        return explicit_device_id(readiness.get("resolved_device_id"))
+    fallback = active_playback_fallback_readiness(target, devices, checked_at=checked_at)
+    if fallback is None or not fallback.get("playback_ready_for_live_control", False):
+        raise TargetNotReadyForLiveControl(command_type, readiness)
+    resolved_device_id = explicit_device_id(fallback.get("resolved_device_id"))
+    if resolved_device_id:
+        device = fallback.get("device") if isinstance(fallback.get("device"), dict) else {}
+        device_name = device.get("name") if isinstance(device.get("name"), str) else None
+        runtime.store.set_target_device(TargetDevice(device_id=resolved_device_id, device_name=device_name))
+    return resolved_device_id
+
+
+async def build_devices_payload(
+    client: SpotifyClient,
+    *,
+    request_id: str | None,
+    offset: int,
+    limit: int,
+    refresh: bool = False,
+) -> dict[str, Any]:
+    devices, suggested_device_id = runtime.speaker_suggestion.ordered(await current_devices(client, refresh=refresh))
+    return devices_payload(
+        version=runtime.broker.version,
+        request_id=request_id,
+        devices=devices,
+        active_device_id=active_device_id(devices),
+        target=runtime.store.get_target_device(),
+        offset=offset,
+        limit=limit,
+        suggested_device_id=suggested_device_id,
+    )
+
+
+async def build_devices_page_payload(
+    client: SpotifyClient,
+    *,
+    request_id: str | None,
+    page: int,
+    offset: int,
+    limit: int,
+    refresh: bool = False,
+) -> dict[str, Any]:
+    devices = await build_devices_payload(client, request_id=request_id, offset=offset, limit=limit, refresh=refresh)
+    items = [
+        {
+            "slot": item["slot"],
+            "id": item["id"],
+            "uri": f"spotify:device:{item['id']}" if item.get("id") else None,
+            "title": item.get("name") or "Spotify device",
+            "subtitle": item.get("type"),
+            "image_url": None,
+            "duration_ms": None,
+            "track_count": None,
+            "playable": True,
+            "expandable": False,
+            "item_kind": "device",
+            "suggested": item["suggested"],
+        }
+        for item in devices["items"]
+    ]
+    payload = {
+        "request_id": request_id,
+        "page": page,
+        "kind": "devices",
+        "parent": None,
+        "title": "Devices",
+        "offset": devices["offset"],
+        "limit": devices["limit"],
+        "total": devices["total"],
+        "items": items,
+    }
+    return envelope(version=runtime.broker.version, payload=payload, hash_payload={k: v for k, v in payload.items() if k != "request_id"})

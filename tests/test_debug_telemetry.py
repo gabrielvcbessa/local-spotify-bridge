@@ -1,6 +1,7 @@
 from fastapi.testclient import TestClient
 
-import app.main as main
+from app import device_targets, runtime
+from app.store import TargetDevice
 from app.main import app
 from app.telemetry import BridgeTelemetry, telemetry
 
@@ -14,12 +15,12 @@ def test_bridge_build_info_reads_baked_build_file(monkeypatch, tmp_path):
         '{"commit":"image-commit","ref":"main","source":"git"}\n',
         encoding="utf-8",
     )
-    monkeypatch.setattr(main, "__file__", str(main_file))
-    monkeypatch.setattr(main.settings, "bridge_build_commit", "")
-    monkeypatch.setattr(main.settings, "bridge_build_ref", "")
-    monkeypatch.setattr(main.settings, "bridge_build_source", "")
+    monkeypatch.setattr(runtime, "__file__", str(main_file))
+    monkeypatch.setattr(runtime.settings, "bridge_build_commit", "")
+    monkeypatch.setattr(runtime.settings, "bridge_build_ref", "")
+    monkeypatch.setattr(runtime.settings, "bridge_build_source", "")
 
-    assert main.bridge_build_info() == {
+    assert runtime.bridge_build_info() == {
         "commit": "image-commit",
         "ref": "main",
         "source": "git",
@@ -35,12 +36,12 @@ def test_bridge_build_info_prefers_environment_over_baked_file(monkeypatch, tmp_
         '{"commit":"image-commit","ref":"main","source":"git"}\n',
         encoding="utf-8",
     )
-    monkeypatch.setattr(main, "__file__", str(main_file))
-    monkeypatch.setattr(main.settings, "bridge_build_commit", "env-commit")
-    monkeypatch.setattr(main.settings, "bridge_build_ref", "deploy")
-    monkeypatch.setattr(main.settings, "bridge_build_source", "environment")
+    monkeypatch.setattr(runtime, "__file__", str(main_file))
+    monkeypatch.setattr(runtime.settings, "bridge_build_commit", "env-commit")
+    monkeypatch.setattr(runtime.settings, "bridge_build_ref", "deploy")
+    monkeypatch.setattr(runtime.settings, "bridge_build_source", "environment")
 
-    assert main.bridge_build_info() == {
+    assert runtime.bridge_build_info() == {
         "commit": "env-commit",
         "ref": "deploy",
         "source": "environment",
@@ -217,9 +218,9 @@ def test_health_exposes_consumer_detection_and_current_polling_thresholds():
 
 
 def test_health_surfaces_spotify_library_write_403_as_scope_recovery_issue():
-    previous_result = main.broker.last_mqtt_command_result
+    previous_result = runtime.broker.last_mqtt_command_result
     try:
-        main.broker.last_mqtt_command_result = {
+        runtime.broker.last_mqtt_command_result = {
             "ok": False,
             "command": "save_current_track",
             "request_id": "like-1",
@@ -232,7 +233,7 @@ def test_health_surfaces_spotify_library_write_403_as_scope_recovery_issue():
         }
         response = TestClient(app).get("/health")
     finally:
-        main.broker.last_mqtt_command_result = previous_result
+        runtime.broker.last_mqtt_command_result = previous_result
 
     assert response.status_code == 200
     direct = response.json()["direct_spotify"]
@@ -246,13 +247,13 @@ def test_health_surfaces_spotify_library_write_403_as_scope_recovery_issue():
 
 
 def test_health_exposes_cached_target_readiness(monkeypatch):
-    previous_cached = main.cached_devices
-    main.cached_devices = [{"id": "speaker-1", "name": "Speaker 1", "is_active": False, "supports_volume": False}]
-    monkeypatch.setattr(main.store, "get_target_device", lambda: main.TargetDevice(device_id="speaker-1"))
+    previous_cached = device_targets.cached_devices
+    device_targets.cached_devices = [{"id": "speaker-1", "name": "Speaker 1", "is_active": False, "supports_volume": False}]
+    monkeypatch.setattr(runtime.store, "get_target_device", lambda: TargetDevice(device_id="speaker-1"))
     try:
         response = TestClient(app).get("/health")
     finally:
-        main.cached_devices = previous_cached
+        device_targets.cached_devices = previous_cached
 
     assert response.status_code == 200
     readiness = response.json()["target_readiness"]
@@ -265,15 +266,15 @@ def test_health_exposes_cached_target_readiness(monkeypatch):
 
 
 def test_health_exposes_recent_mqtt_command_status(monkeypatch):
-    previous_enabled = main.settings.mqtt_enabled
-    previous_command = main.broker.last_mqtt_command
-    previous_command_at = main.broker.last_mqtt_command_at
-    previous_result = main.broker.last_mqtt_command_result
-    previous_result_at = main.broker.last_mqtt_command_result_at
+    previous_enabled = runtime.settings.mqtt_enabled
+    previous_command = runtime.broker.last_mqtt_command
+    previous_command_at = runtime.broker.last_mqtt_command_at
+    previous_result = runtime.broker.last_mqtt_command_result
+    previous_result_at = runtime.broker.last_mqtt_command_result_at
     try:
-        monkeypatch.setattr(main.settings, "mqtt_enabled", True)
-        main.broker.mark_mqtt_command_received({"request_id": "knob-3", "type": "pause"})
-        main.broker.mark_mqtt_command_result(
+        monkeypatch.setattr(runtime.settings, "mqtt_enabled", True)
+        runtime.broker.mark_mqtt_command_received({"request_id": "knob-3", "type": "pause"})
+        runtime.broker.mark_mqtt_command_result(
             {
                 "ok": True,
                 "request_id": "knob-3",
@@ -292,11 +293,11 @@ def test_health_exposes_recent_mqtt_command_status(monkeypatch):
 
         response = TestClient(app).get("/health")
     finally:
-        monkeypatch.setattr(main.settings, "mqtt_enabled", previous_enabled)
-        main.broker.last_mqtt_command = previous_command
-        main.broker.last_mqtt_command_at = previous_command_at
-        main.broker.last_mqtt_command_result = previous_result
-        main.broker.last_mqtt_command_result_at = previous_result_at
+        monkeypatch.setattr(runtime.settings, "mqtt_enabled", previous_enabled)
+        runtime.broker.last_mqtt_command = previous_command
+        runtime.broker.last_mqtt_command_at = previous_command_at
+        runtime.broker.last_mqtt_command_result = previous_result
+        runtime.broker.last_mqtt_command_result_at = previous_result_at
 
     assert response.status_code == 200
     commands = response.json()["mqtt_commands"]
@@ -339,16 +340,16 @@ def test_health_exposes_recent_mqtt_command_status(monkeypatch):
 
 
 def test_health_explains_idle_decision_and_retained_payloads(monkeypatch):
-    previous_enabled = main.settings.mqtt_enabled
-    previous_activity = main.broker.last_mqtt_activity
-    previous_activity_at = main.broker.last_mqtt_activity_at
-    previous_retained = main.broker._mqtt_retained_payloads.copy()
+    previous_enabled = runtime.settings.mqtt_enabled
+    previous_activity = runtime.broker.last_mqtt_activity
+    previous_activity_at = runtime.broker.last_mqtt_activity_at
+    previous_retained = runtime.broker._mqtt_retained_payloads.copy()
     try:
-        monkeypatch.setattr(main.settings, "mqtt_enabled", True)
-        main.broker.last_mqtt_activity = {"source": "availability", "online": False}
-        main.broker.last_mqtt_activity_at = "2026-07-13T00:00:00+00:00"
-        main.broker._mqtt_retained_payloads.clear()
-        main.broker._mqtt_retained_payloads["rotary/kitchen/state"] = {
+        monkeypatch.setattr(runtime.settings, "mqtt_enabled", True)
+        runtime.broker.last_mqtt_activity = {"source": "availability", "online": False}
+        runtime.broker.last_mqtt_activity_at = "2026-07-13T00:00:00+00:00"
+        runtime.broker._mqtt_retained_payloads.clear()
+        runtime.broker._mqtt_retained_payloads["rotary/kitchen/state"] = {
             "topic": "rotary/kitchen/state",
             "topic_key": "state",
             "payload_kind": "json",
@@ -361,11 +362,11 @@ def test_health_explains_idle_decision_and_retained_payloads(monkeypatch):
 
         response = TestClient(app).get("/health")
     finally:
-        monkeypatch.setattr(main.settings, "mqtt_enabled", previous_enabled)
-        main.broker.last_mqtt_activity = previous_activity
-        main.broker.last_mqtt_activity_at = previous_activity_at
-        main.broker._mqtt_retained_payloads.clear()
-        main.broker._mqtt_retained_payloads.update(previous_retained)
+        monkeypatch.setattr(runtime.settings, "mqtt_enabled", previous_enabled)
+        runtime.broker.last_mqtt_activity = previous_activity
+        runtime.broker.last_mqtt_activity_at = previous_activity_at
+        runtime.broker._mqtt_retained_payloads.clear()
+        runtime.broker._mqtt_retained_payloads.update(previous_retained)
 
     assert response.status_code == 200
     payload = response.json()
@@ -375,12 +376,12 @@ def test_health_explains_idle_decision_and_retained_payloads(monkeypatch):
 
 
 def test_health_explains_recent_mqtt_command_and_request_activity(monkeypatch):
-    previous_enabled = main.settings.mqtt_enabled
-    previous_activity = main.broker.last_mqtt_activity
-    previous_activity_at = main.broker.last_mqtt_activity_at
+    previous_enabled = runtime.settings.mqtt_enabled
+    previous_activity = runtime.broker.last_mqtt_activity
+    previous_activity_at = runtime.broker.last_mqtt_activity_at
     try:
-        monkeypatch.setattr(main.settings, "mqtt_enabled", True)
-        main.broker.mark_mqtt_activity(source="command", payload={"type": "pause", "request_id": "knob-pause-1"})
+        monkeypatch.setattr(runtime.settings, "mqtt_enabled", True)
+        runtime.broker.mark_mqtt_activity(source="command", payload={"type": "pause", "request_id": "knob-pause-1"})
 
         response = TestClient(app).get("/health")
 
@@ -392,7 +393,7 @@ def test_health_explains_recent_mqtt_command_and_request_activity(monkeypatch):
         assert idle["mqtt_active"] is True
         assert idle["mqtt_last_activity_source"] == "command"
 
-        main.broker.mark_mqtt_activity(source="request", payload={"type": "library_page", "request_id": "knob-list-1"})
+        runtime.broker.mark_mqtt_activity(source="request", payload={"type": "library_page", "request_id": "knob-list-1"})
 
         response = TestClient(app).get("/health")
 
@@ -404,9 +405,9 @@ def test_health_explains_recent_mqtt_command_and_request_activity(monkeypatch):
         assert idle["mqtt_active"] is True
         assert idle["mqtt_last_activity_source"] == "request"
     finally:
-        monkeypatch.setattr(main.settings, "mqtt_enabled", previous_enabled)
-        main.broker.last_mqtt_activity = previous_activity
-        main.broker.last_mqtt_activity_at = previous_activity_at
+        monkeypatch.setattr(runtime.settings, "mqtt_enabled", previous_enabled)
+        runtime.broker.last_mqtt_activity = previous_activity
+        runtime.broker.last_mqtt_activity_at = previous_activity_at
 
 
 def test_debug_dashboard_serves_html():

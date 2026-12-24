@@ -17,6 +17,12 @@ dev = [
   "pytest>=8.0.0",
   "pytest-asyncio>=0.23.0",
   "ruff>=0.6.0",
+  # The signing tests need it, see the firmware extra.
+  "cryptography>=43.0.0",
+]
+# Only for scripts/firmware_manifest.py, never for the running bridge.
+firmware = [
+  "cryptography>=43.0.0",
 ]
 
 [tool.pytest.ini_options]

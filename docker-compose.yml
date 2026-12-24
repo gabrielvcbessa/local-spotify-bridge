@@ -1,3 +1,9 @@
+x-logging: &limited-logs
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   spotify-bridge:
     build:
@@ -23,6 +29,7 @@ services:
     volumes:
       - bridge-data:/data
     restart: unless-stopped
+    logging: *limited-logs
 
   mqtt:
     image: eclipse-mosquitto:2
@@ -31,6 +38,7 @@ services:
       - "1883:1883"
     volumes:
       - ./mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+    logging: *limited-logs
 
 volumes:
   bridge-data:

@@ -2,7 +2,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app import main
+from app import background, knob_state, main, routes_auth, runtime
 from app.config import Settings
 from app.spotify import SpotifyClient
 from app.store import RuntimeStore, TargetDevice
@@ -46,7 +46,7 @@ def test_auth_login_returns_json_for_api_callers():
             assert state == "state-1"
             return "https://accounts.spotify.com/authorize?state=state-1"
 
-    main.app.dependency_overrides[main.spotify_client] = lambda: FakeSpotify()
+    main.app.dependency_overrides[runtime.spotify_client] = lambda: FakeSpotify()
     try:
         response = TestClient(main.app).get(
             "/v1/auth/login?state=state-1",
@@ -58,7 +58,7 @@ def test_auth_login_returns_json_for_api_callers():
     assert response.status_code == 200
     payload = response.json()
     assert payload["authorize_url"] == "https://accounts.spotify.com/authorize?state=state-1"
-    assert payload["redirect_uri"] == main.settings.spotify_redirect_uri
+    assert payload["redirect_uri"] == runtime.settings.spotify_redirect_uri
 
 
 def test_auth_login_redirects_browser_callers_to_spotify():
@@ -67,7 +67,7 @@ def test_auth_login_redirects_browser_callers_to_spotify():
             assert state == "state-1"
             return "https://accounts.spotify.com/authorize?state=state-1"
 
-    main.app.dependency_overrides[main.spotify_client] = lambda: FakeSpotify()
+    main.app.dependency_overrides[runtime.spotify_client] = lambda: FakeSpotify()
     try:
         response = TestClient(main.app).get(
             "/v1/auth/login?state=state-1",
@@ -178,9 +178,9 @@ async def test_auth_disconnect_publishes_status(monkeypatch):
     async def fake_publish_mqtt_status(command_type=None, command_request_id=None, command_pending=None, command_ok=None, command_error=None, command_metadata=None):
         status_pulses.append((command_type, command_request_id, command_pending, command_ok, command_error))
 
-    monkeypatch.setattr(main, "publish_mqtt_status", fake_publish_mqtt_status)
+    monkeypatch.setattr(knob_state, "publish_mqtt_status", fake_publish_mqtt_status)
 
-    response = await main.auth_disconnect(client=FakeSpotify())
+    response = await routes_auth.auth_disconnect(client=FakeSpotify())
 
     assert response["persisted_refresh_token_cleared"] is True
     assert response["env_refresh_token_configured"] is False
@@ -210,9 +210,9 @@ async def test_auth_callback_returns_token_free_metadata(monkeypatch):
             }
 
     fake_poller = FakePoller()
-    monkeypatch.setattr(main, "poller", fake_poller)
+    monkeypatch.setattr(background, "poller", fake_poller)
 
-    response = await main.auth_callback(code="abc123", client=FakeSpotify())
+    response = await routes_auth.auth_callback(code="abc123", client=FakeSpotify())
 
     assert response["refresh_token_saved"] is True
     assert response["spotify_refresh_token_source"] == "runtime"

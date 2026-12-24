@@ -5,7 +5,11 @@ ENV PYTHONUNBUFFERED=1
 
 WORKDIR /app
 
-COPY pyproject.toml README.md ./
+# Exact versions with checksums; see "Dependencies" in the README for how to renew them.
+COPY requirements.lock ./
+RUN pip install --no-cache-dir --require-hashes -r requirements.lock
+
+COPY docker/entrypoint.py /usr/local/bin/bridge-entrypoint.py
 COPY app ./app
 COPY .git/HEAD ./.git/HEAD
 COPY .git/refs ./.git/refs
@@ -35,8 +39,12 @@ RUN set -eu; \
     source="${source:-unknown}"; \
     BRIDGE_COMMIT="$commit" BRIDGE_REF="$ref" BRIDGE_SOURCE="$source" \
       python -c 'import json, os; open("app/_build.json", "w", encoding="utf-8").write(json.dumps({"commit": os.environ["BRIDGE_COMMIT"], "ref": os.environ["BRIDGE_REF"], "source": os.environ["BRIDGE_SOURCE"]}) + "\n")'; \
-    rm -rf .git
-RUN pip install --no-cache-dir .
+    rm -rf .git; \
+    chmod -R a+rX /app
 
 EXPOSE 8090
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD ["python", "-m", "app.healthcheck"]
+# Starts as root only to fix the ownership of the data volume, then continues as user 10001.
+ENTRYPOINT ["python", "/usr/local/bin/bridge-entrypoint.py"]
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8090"]

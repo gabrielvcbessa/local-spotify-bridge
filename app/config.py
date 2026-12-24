@@ -7,6 +7,10 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 REQUIRED_SPOTIFY_FEATURE_SCOPES = ("user-library-read", "user-library-modify")
 
 
+# Album covers come from i.scdn.co. Playlist covers come from many names below both domains.
+DEFAULT_IMAGE_HOSTS = "scdn.co,spotifycdn.com"
+
+
 class Settings(BaseSettings):
     spotify_client_id: str = Field(default="", alias="SPOTIFY_CLIENT_ID")
     spotify_client_secret: str = Field(default="", alias="SPOTIFY_CLIENT_SECRET")
@@ -38,7 +42,21 @@ class Settings(BaseSettings):
 
     host: str = Field(default="0.0.0.0", alias="HOST")
     port: int = Field(default=8090, alias="PORT")
-    poll_interval_seconds: float = Field(default=3.0, alias="POLL_INTERVAL_SECONDS")
+    image_allowed_hosts: str = Field(default="", alias="IMAGE_ALLOWED_HOSTS")
+    bridge_api_key: str = Field(default="", alias="BRIDGE_API_KEY")
+    poll_interval_seconds: float = Field(default=5.0, alias="POLL_INTERVAL_SECONDS")
+    spotify_quiet_poll_max_interval_seconds: float = Field(
+        default=60.0,
+        alias="SPOTIFY_QUIET_POLL_MAX_INTERVAL_SECONDS",
+    )
+    spotify_display_off_poll_interval_seconds: float = Field(
+        default=15.0,
+        alias="SPOTIFY_DISPLAY_OFF_POLL_INTERVAL_SECONDS",
+    )
+    spotify_quiet_devices_poll_max_interval_seconds: float = Field(
+        default=300.0,
+        alias="SPOTIFY_QUIET_DEVICES_POLL_MAX_INTERVAL_SECONDS",
+    )
     spotify_idle_poll_interval_seconds: float = Field(default=300.0, alias="SPOTIFY_IDLE_POLL_INTERVAL_SECONDS")
     spotify_background_poll_interval_seconds: float = Field(default=30.0, alias="SPOTIFY_BACKGROUND_POLL_INTERVAL_SECONDS")
     spotify_playlist_poll_interval_seconds: float = Field(default=7200.0, alias="SPOTIFY_PLAYLIST_POLL_INTERVAL_SECONDS")
@@ -82,7 +100,8 @@ class Settings(BaseSettings):
             "play_library_item=0.3,0.9,1.8;"
             "save_current_track=0.2,0.6;"
             "unsave_current_track=0.2,0.6;"
-            "transfer=0.3,0.9,1.8"
+            "transfer=0.3,0.9,1.8;"
+            "play_on_device=0.3,0.9,1.8,3.0"
         ),
         alias="COMMAND_FOLLOWUP_REFRESH_PROFILES_SECONDS",
     )
@@ -102,6 +121,18 @@ class Settings(BaseSettings):
     mqtt_knob_art_size: int = Field(default=360, alias="MQTT_KNOB_ART_SIZE")
     mqtt_knob_art_swap: str = Field(default="lvgl", alias="MQTT_KNOB_ART_SWAP")
     mqtt_knob_art_variant: str = Field(default="player-bg", alias="MQTT_KNOB_ART_VARIANT")
+    mqtt_art_enabled: bool = Field(default=False, alias="MQTT_ART_ENABLED")
+
+    home_assistant_discovery_enabled: bool = Field(default=False, alias="HOME_ASSISTANT_DISCOVERY_ENABLED")
+    home_assistant_discovery_prefix: str = Field(
+        default="homeassistant",
+        alias="HOME_ASSISTANT_DISCOVERY_PREFIX",
+    )
+    speaker_suggestion_topic: str = Field(default="", alias="SPEAKER_SUGGESTION_TOPIC")
+    room_speakers: str = Field(default="", alias="ROOM_SPEAKERS")
+
+    firmware_dir: str = Field(default="", alias="FIRMWARE_DIR")
+    firmware_max_bytes: int = Field(default=8 * 1024 * 1024, alias="FIRMWARE_MAX_BYTES")
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore", populate_by_name=True)
 
@@ -141,6 +172,33 @@ class Settings(BaseSettings):
             if command:
                 profiles[command] = self._parse_delays(raw_delays)
         return profiles
+
+    @property
+    def image_allowed_host_list(self) -> list[str]:
+        """Hosts for images. Each entry also allows the names below it."""
+        hosts = (host.strip().strip(".").casefold() for host in self.image_allowed_hosts.split(","))
+        return [host for host in hosts if host] or DEFAULT_IMAGE_HOSTS.split(",")
+
+    @property
+    def play_on_device_refresh_delays(self) -> tuple[float, ...]:
+        """Checkpoints for a combined start; an idle speaker answers slower than an active one.
+
+        The knob stops waiting for a command result after 5 s, so the last checkpoint stays below that.
+        """
+        return self.command_followup_refresh_profiles.get("play_on_device") or (0.3, 0.9, 1.8, 3.0)
+
+    @property
+    def effective_speaker_suggestion_topic(self) -> str:
+        return self.speaker_suggestion_topic.strip("/ ") or f"{self.mqtt_topic_prefix.strip('/')}/suggested_speaker"
+
+    @property
+    def room_speaker_map(self) -> dict[str, str]:
+        rooms: dict[str, str] = {}
+        for entry in self.room_speakers.split(";"):
+            room, separator, speaker = entry.partition("=")
+            if separator and room.strip() and speaker.strip():
+                rooms[room.strip().casefold()] = speaker.strip()
+        return rooms
 
     def command_followup_refresh_delays_for(self, command_type: str) -> tuple[float, ...]:
         return self.command_followup_refresh_profiles.get(command_type, self.command_followup_refresh_delays)

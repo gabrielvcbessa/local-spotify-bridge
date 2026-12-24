@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: requirements-dev.lock
+      - run: pip install --require-hashes -r requirements-dev.lock
+      - run: ruff check .
+      - run: python -m pytest -q
+      - run: shellcheck scripts/deploy.sh
+
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: docker build -t bridge:ci .
+      - name: Start on a volume that an older image left to root
+        run: |
+          docker volume create bridge-data
+          docker run --rm --user 0 --entrypoint sh -v bridge-data:/data bridge:ci -c \
+            'echo "{}" > /data/bridge-state.json && chmod 600 /data/bridge-state.json && mkdir /data/art-cache'
+          docker run -d --name bridge -v bridge-data:/data -e DATA_PATH=/data/bridge-state.json \
+            -p 8090:8090 bridge:ci
+          for _ in $(seq 40); do
+            health="$(docker inspect -f '{{.State.Health.Status}}' bridge)"
+            [ "$health" = healthy ] && break
+            sleep 2
+          done
+          docker logs bridge
+          [ "$health" = healthy ]
+          docker exec bridge python -c 'import os; assert os.stat("/proc/1").st_uid == 10001'
+          docker exec --user 10001 bridge sh -c 'test -w /data/bridge-state.json && test -w /data/art-cache'
+          python3 scripts/verify_live_deployment.py --expected-commit "$(git rev-parse HEAD)"

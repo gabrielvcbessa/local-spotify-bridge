@@ -29,7 +29,13 @@ MQTT_KNOB_FEATURES = [
     "status_command_metadata",
     "status_command_ok",
     "status_command_error",
+    # Firmware in the field refuses a bridge without this name, although it loads covers over HTTP.
+    # Whether covers are really published is told by art.topics and MQTT_ART_ENABLED.
     "retained_rgb565_art",
+    "freshness",
+    "play_on_device",
+    "error_codes",
+    "signed_ota",
 ]
 
 MQTT_KNOB_COMMANDS = [
@@ -188,6 +194,7 @@ def mqtt_knob_config_payload(
             "devices": True,
             "status": True,
             "command_result": False,
+            "freshness": False,
             "request_result": False,
         },
         "topics": topics,
@@ -206,9 +213,7 @@ def mqtt_knob_config_payload(
             "variant": art_options.variant,
             "byte_order": art_options.byte_order,
             "topics": {
-                "current": topics["art_current"],
-                "next": topics["art_next"],
-                "previous": topics["art_previous"],
+                name: topics[f"art_{name}"] for name in ("current", "next", "previous") if f"art_{name}" in topics
             },
         },
         "commands": MQTT_KNOB_COMMANDS,

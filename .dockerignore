@@ -5,6 +5,7 @@
 !.git/refs/**
 .venv/
 data/
+backups/
 __pycache__/
 .pytest_cache/
 .ruff_cache/
@@ -13,3 +14,5 @@ __pycache__/
 *.egg-info/
 dist/
 build/
+*.pem
+tests/
