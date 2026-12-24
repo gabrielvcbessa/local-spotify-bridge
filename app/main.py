@@ -2884,7 +2884,17 @@ def command_state_convergence(
         observed_context = raw_context.get("uri") if isinstance(raw_context, dict) else None
         if isinstance(expected_context, str) and expected_context and observed_context:
             return observed_context == expected_context, "context_matches" if observed_context == expected_context else "context_mismatch"
-        return after.is_playing, "playback_started" if after.is_playing else "playback_not_started"
+        if not after.is_playing:
+            return False, "playback_not_started"
+        # Without a context, "playing" may still describe the track from before the command.
+        before_id = playback_identity(before)
+        if before is None or not before_id:
+            return True, "playback_started"
+        if playback_identity(after) != before_id:
+            return True, "track_changed"
+        if before.progress_ms is not None and after.progress_ms is not None and after.progress_ms + 1500 < before.progress_ms:
+            return True, "track_restarted"
+        return False, "context_unavailable"
 
     if command_type == "transfer":
         expected_device = command.get("device_id")

@@ -951,7 +951,38 @@ def playback_album_uri(state: PlaybackSnapshot) -> str | None:
     return uri if isinstance(uri, str) else None
 
 
-class StatePoller:
+class ActivityAwarePoller:
+    """Waits between polls, cutting an idle wait short when a consumer returns."""
+
+    _interval_seconds: float
+    _interval_strategy: Callable[[float], float] | None
+    _active_strategy: Callable[[], bool] | None
+    _activity_check_seconds: float
+
+    def _next_interval_seconds(self) -> float:
+        raise NotImplementedError
+
+    async def _wait_for_next_poll(self) -> None:
+        loop = asyncio.get_running_loop()
+        started_at = loop.time()
+        was_active = self._active_strategy is None or self._active_strategy()
+        deadline = started_at + self._next_interval_seconds()
+        while (remaining := deadline - loop.time()) > 0:
+            if was_active:
+                await asyncio.sleep(remaining)
+                return
+            await asyncio.sleep(min(remaining, self._activity_check_seconds))
+            if self._active_strategy is not None and self._active_strategy():
+                was_active = True
+                resume_at = started_at + self._interval_seconds
+                if self._interval_strategy is not None:
+                    backoff = self._interval_strategy(self._interval_seconds)
+                    if backoff > self._interval_seconds:
+                        resume_at = max(resume_at, loop.time() + backoff)
+                deadline = min(deadline, resume_at)
+
+
+class StatePoller(ActivityAwarePoller):
     def __init__(
         self,
         fetch_state: Callable[[], Awaitable[PlaybackSnapshot | None]],
@@ -961,6 +992,7 @@ class StatePoller:
         idle_interval_seconds: float | None = None,
         active_strategy: Callable[[], bool] | None = None,
         track_end_refresh_padding_seconds: float = 0.0,
+        activity_check_seconds: float = 1.0,
     ) -> None:
         self._fetch_state = fetch_state
         self._broker = broker
@@ -968,6 +1000,7 @@ class StatePoller:
         self._interval_strategy = interval_strategy
         self._idle_interval_seconds = idle_interval_seconds
         self._active_strategy = active_strategy
+        self._activity_check_seconds = activity_check_seconds
         self._track_end_refresh_padding_seconds = track_end_refresh_padding_seconds
         self._task: asyncio.Task[None] | None = None
         self._stopped = asyncio.Event()
@@ -998,7 +1031,7 @@ class StatePoller:
                 self._broker.mark_spotify_error(exc)
                 # Keep the local bridge alive if Spotify is briefly unavailable.
                 pass
-            await asyncio.sleep(self._next_interval_seconds())
+            await self._wait_for_next_poll()
 
     def _next_interval_seconds(self) -> float:
         interval = self._base_interval_seconds()
@@ -1033,7 +1066,7 @@ class StatePoller:
         return max(1.0, (remaining_ms / 1000) + self._track_end_refresh_padding_seconds)
 
 
-class PeriodicPoller:
+class PeriodicPoller(ActivityAwarePoller):
     def __init__(
         self,
         task: Callable[[], Awaitable[None]],
@@ -1043,6 +1076,7 @@ class PeriodicPoller:
         interval_strategy: Callable[[float], float] | None = None,
         idle_interval_seconds: float | None = None,
         active_strategy: Callable[[], bool] | None = None,
+        activity_check_seconds: float = 1.0,
     ) -> None:
         self._task_callback = task
         self._interval_seconds = interval_seconds
@@ -1050,6 +1084,7 @@ class PeriodicPoller:
         self._interval_strategy = interval_strategy
         self._idle_interval_seconds = idle_interval_seconds
         self._active_strategy = active_strategy
+        self._activity_check_seconds = activity_check_seconds
         self._task: asyncio.Task[None] | None = None
         self._stopped = asyncio.Event()
 
@@ -1077,7 +1112,7 @@ class PeriodicPoller:
             except Exception as exc:
                 if self._error_handler is not None:
                     self._error_handler(exc)
-            await asyncio.sleep(self._next_interval_seconds())
+            await self._wait_for_next_poll()
 
     def _next_interval_seconds(self) -> float:
         interval = self._base_interval_seconds()

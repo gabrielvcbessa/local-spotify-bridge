@@ -86,3 +86,54 @@ def test_command_convergence_covers_playback_device_and_control_fields():
     assert main.command_state_convergence("shuffle_set", {"enabled": True}, before, after, None)[0] is True
     assert main.command_state_convergence("repeat_set", {"mode": "context"}, before, after, None)[0] is True
     assert main.command_state_convergence("save_current_track", {}, before, after, None)[0] is True
+
+
+def _playlist_state(item_id: str, context_uri: str | None, *, progress_ms: int = 60000, is_playing: bool = True) -> PlaybackSnapshot:
+    return PlaybackSnapshot(
+        item_id=item_id,
+        item_uri=f"spotify:track:{item_id}",
+        is_playing=is_playing,
+        progress_ms=progress_ms,
+        raw={"context": {"type": "playlist", "uri": context_uri} if context_uri else None},
+    )
+
+
+@pytest.mark.asyncio
+async def test_select_source_does_not_confirm_the_previous_track_without_context():
+    # Spotify can still report the old track, with no context, right after the play call succeeds.
+    before = _playlist_state("old", None, progress_ms=121821)
+    client = SequencedPlaybackClient(
+        [_playlist_state("old", None, progress_ms=122284), _playlist_state("new", "spotify:playlist:p1", progress_ms=900)]
+    )
+    previous_state = main.broker.current_state
+    main.broker.current_state = before.model_copy(deep=True)
+    try:
+        result = await main.refresh_until_command_converged(
+            client,
+            command_type="select_source",
+            command={"type": "select_source", "uri": "spotify:playlist:p1"},
+            before=before,
+            expected_playing=True,
+            follow_up_delays=(0.0,),
+        )
+    finally:
+        main.broker.current_state = previous_state
+
+    assert client.calls == 2
+    assert result["state_confirmed"] is True
+    assert result["confirmation_reason"] == "context_matches"
+    assert result["observed_track_id"] == "new"
+
+
+def test_select_source_without_observed_context_needs_evidence_of_a_change():
+    command = {"uri": "spotify:playlist:p1"}
+    before = _playlist_state("old", None, progress_ms=121821)
+
+    def converge(previous, after):
+        return main.command_state_convergence("select_source", command, previous, after, True)
+
+    assert converge(before, _playlist_state("old", None, progress_ms=122284)) == (False, "context_unavailable")
+    assert converge(before, _playlist_state("new", None, progress_ms=500)) == (True, "track_changed")
+    assert converge(before, _playlist_state("old", None, progress_ms=300)) == (True, "track_restarted")
+    assert converge(None, _playlist_state("new", None)) == (True, "playback_started")
+    assert converge(before, _playlist_state("new", None, is_playing=False)) == (False, "playback_not_started")

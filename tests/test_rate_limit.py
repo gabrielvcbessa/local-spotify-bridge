@@ -1,3 +1,5 @@
+import asyncio
+
 import httpx
 import pytest
 
@@ -291,3 +293,54 @@ async def test_spotify_command_accepts_successful_text_response():
     await client.next_track()
 
     await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["state", "periodic"])
+async def test_idle_poller_resumes_active_polling_when_a_consumer_returns(kind):
+    active = False
+    polls = 0
+
+    async def poll():
+        nonlocal polls
+        polls += 1
+        return None
+
+    options = {"idle_interval_seconds": 300, "active_strategy": lambda: active, "activity_check_seconds": 0.01}
+    poller = StatePoller(poll, ConnectionBroker(Settings()), 0.02, **options) if kind == "state" else PeriodicPoller(poll, 0.02, **options)
+    poller.start()
+    try:
+        await asyncio.sleep(0.08)
+        assert polls == 1
+        active = True
+        await asyncio.sleep(0.15)
+        assert polls >= 3
+    finally:
+        await poller.stop()
+
+
+@pytest.mark.asyncio
+async def test_returning_consumer_does_not_bypass_rate_limit_backoff():
+    active = False
+    polls = 0
+
+    async def poll():
+        nonlocal polls
+        polls += 1
+
+    poller = PeriodicPoller(
+        poll,
+        0.02,
+        interval_strategy=lambda _: 60,
+        idle_interval_seconds=300,
+        active_strategy=lambda: active,
+        activity_check_seconds=0.01,
+    )
+    poller.start()
+    try:
+        await asyncio.sleep(0.03)
+        active = True
+        await asyncio.sleep(0.1)
+        assert polls == 1
+    finally:
+        await poller.stop()
