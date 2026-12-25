@@ -3,7 +3,16 @@
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
-from . import background, routes_art, routes_auth, routes_firmware, routes_library, routes_playback, routes_system
+from . import (
+    background,
+    routes_art,
+    routes_auth,
+    routes_firmware,
+    routes_library,
+    routes_pictures,
+    routes_playback,
+    routes_system,
+)
 from .spotify import SpotifyAuthNotConfigured, SpotifyNotConfigured
 
 
@@ -20,6 +29,7 @@ for routes in (
     routes_playback,
     routes_library,
     routes_firmware,
+    routes_pictures,
     routes_art,
 ):
     app.include_router(routes.router)

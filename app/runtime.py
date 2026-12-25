@@ -16,6 +16,7 @@ from .art import ArtCache
 from .broker import ConnectionBroker
 from .config import get_settings
 from .context_cache import PlaylistNameCache
+from .cover_pictures import CoverPictures
 from .firmware_updates import FirmwareStore
 from .mqtt_contract import mqtt_backend_capabilities
 from .profiles import bridge_profile_registry
@@ -42,6 +43,7 @@ def has_active_consumers() -> bool:
 
 art_cache = ArtCache(settings)
 playlist_name_cache = PlaylistNameCache()
+cover_pictures = CoverPictures(settings, lambda url: spotify.fetch_image(url))
 speaker_suggestion = SpeakerSuggestion(settings)
 firmware_store = FirmwareStore(settings)
 STARTED_AT = time.monotonic()

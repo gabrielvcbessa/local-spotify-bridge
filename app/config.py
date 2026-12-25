@@ -131,6 +131,12 @@ class Settings(BaseSettings):
     speaker_suggestion_topic: str = Field(default="", alias="SPEAKER_SUGGESTION_TOPIC")
     room_speakers: str = Field(default="", alias="ROOM_SPEAKERS")
 
+    cover_pictures_enabled: bool = Field(default=True, alias="COVER_PICTURES_ENABLED")
+    cover_pictures_cache_max_bytes: int = Field(default=100 * 1024 * 1024, alias="COVER_PICTURES_CACHE_MAX_BYTES")
+    cover_pictures_timeout_seconds: float = Field(default=15.0, alias="COVER_PICTURES_TIMEOUT_SECONDS")
+    bedroom_speakers: str = Field(default="", alias="BEDROOM_SPEAKERS")
+    time_zone: str = Field(default="", alias="TIME_ZONE")
+
     firmware_dir: str = Field(default="", alias="FIRMWARE_DIR")
     firmware_max_bytes: int = Field(default=8 * 1024 * 1024, alias="FIRMWARE_MAX_BYTES")
 
@@ -199,6 +205,11 @@ class Settings(BaseSettings):
             if separator and room.strip() and speaker.strip():
                 rooms[room.strip().casefold()] = speaker.strip()
         return rooms
+
+    def is_bedroom(self, device_id: str | None, device_name: str | None) -> bool:
+        """Whether BEDROOM_SPEAKERS names this speaker, by id or by name."""
+        rooms = {entry.strip().casefold() for entry in self.bedroom_speakers.split(";")} - {""}
+        return any(value and value.strip().casefold() in rooms for value in (device_id, device_name))
 
     def command_followup_refresh_delays_for(self, command_type: str) -> tuple[float, ...]:
         return self.command_followup_refresh_profiles.get(command_type, self.command_followup_refresh_delays)

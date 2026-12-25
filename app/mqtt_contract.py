@@ -36,7 +36,11 @@ MQTT_KNOB_FEATURES = [
     "play_on_device",
     "error_codes",
     "signed_ota",
+    "scene",
+    "clock",
 ]
+# Only listed while COVER_PICTURES_ENABLED is on.
+COVER_PICTURES_FEATURE = "cover_pictures"
 
 MQTT_KNOB_COMMANDS = [
     "play_pause",
@@ -55,7 +59,7 @@ MQTT_KNOB_COMMANDS = [
     "play_library_item",
 ]
 
-MQTT_KNOB_REQUESTS = ["library_root", "library_page", "library_playlists", "devices", "refresh"]
+MQTT_KNOB_REQUESTS = ["library_root", "library_page", "library_playlists", "devices", "refresh", "clock"]
 
 MQTT_KNOB_BACKEND_CAPABILITIES: dict[str, Any] = {
     "backend": "local_spotify_bridge",
@@ -159,13 +163,13 @@ def mqtt_backend_capabilities(profile_registry: dict[str, Any] | None = None) ->
     return capabilities
 
 
-def mqtt_protocol_payload() -> dict[str, Any]:
+def mqtt_protocol_payload(*, cover_pictures: bool = False) -> dict[str, Any]:
     return {
         "name": MQTT_KNOB_PROTOCOL_NAME,
         "schema_version": MQTT_KNOB_SCHEMA_VERSION,
         "min_client_schema_version": MQTT_KNOB_MIN_CLIENT_SCHEMA_VERSION,
         "max_client_schema_version": MQTT_KNOB_MAX_CLIENT_SCHEMA_VERSION,
-        "features": MQTT_KNOB_FEATURES,
+        "features": MQTT_KNOB_FEATURES + ([COVER_PICTURES_FEATURE] if cover_pictures else []),
     }
 
 
@@ -178,10 +182,11 @@ def mqtt_knob_config_payload(
     art_options: ArtOptions,
     build: dict[str, Any] | None = None,
     profile_registry: dict[str, Any] | None = None,
+    cover_pictures: bool = False,
 ) -> dict[str, Any]:
     payload = {
         "schema_version": MQTT_KNOB_SCHEMA_VERSION,
-        "protocol": mqtt_protocol_payload(),
+        "protocol": mqtt_protocol_payload(cover_pictures=cover_pictures),
         "device_id": device_id,
         "qos": qos,
         "retain": {
@@ -229,6 +234,13 @@ def mqtt_knob_config_payload(
     }
     if build is not None:
         payload["build"] = build
+    # New blocks go to the end: older firmware takes the first place where it finds a name.
+    if cover_pictures:
+        payload["cover_pictures"] = {
+            "description": "/v1/knob/pictures/{image_id}.json",
+            "names": ["cover", "held", "light", "glow"],
+            "format": "jpeg",
+        }
     return payload
 
 

@@ -276,6 +276,7 @@ async def build_devices_payload(
         offset=offset,
         limit=limit,
         suggested_device_id=suggested_device_id,
+        is_bedroom=runtime.settings.is_bedroom,
     )
 
 
@@ -304,6 +305,7 @@ async def build_devices_page_payload(
             "item_kind": "device",
             "suggested": item["suggested"],
         }
+        | ({"bedroom": True} if item.get("bedroom") else {})
         for item in devices["items"]
     ]
     payload = {

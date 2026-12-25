@@ -50,12 +50,17 @@ but follow-up state publications reconcile the UI with Spotify.
 - `app/healthcheck.py`, `docker/entrypoint.py`: container health and user change.
 - `app/image_fetch.py`: the only place that loads images from outside.
 - `app/art.py`: image proxy, resize/cache, and display-ready RGB565 conversion.
+- `app/cover_light.py`: draws the light and the glow from a cover. Pure Python.
+- `app/cover_worker.py`: the process that makes and encodes the pictures of a song.
+- `app/cover_pictures.py`: prepares, caches and hands out these pictures.
+- `app/scene.py`, `app/clock.py`: the `scene` message and the clock for the knob.
 - `app/profiles.py`: advertised bridge profile registry.
 - `tests/`: unit and contract coverage. MQTT behavior is concentrated in
   `test_mqtt_contract.py`, `test_mqtt_broker.py`, and `test_command_refresh.py`.
 - `scripts/verify_live_deployment.py`: checks the deployed build stamp and live
   knob-readiness contract against this checkout.
 - `scripts/deploy.sh`: backup, build, start, verify, and automatic rollback.
+- `scripts/cover_sheet.py`: contact sheet of the song pictures for a folder of covers.
 - `scripts/firmware_manifest.py`: builds and signs a firmware package.
 - `requirements.lock`, `requirements-dev.lock`: generated; see the README.
 
@@ -132,6 +137,10 @@ changes external state and should only happen when the task calls for it.
   knob reports `display` or the command has `transfer:true`. Late commands are
   then reported as unconfirmed (`ok:true`, `state_confirmed:false`). Older
   firmware shows that as an error, so it gets only the final result.
+- New data for newer firmware goes into the `scene` topic. In older messages, add
+  only at the end of an object: firmware takes the first place of a name.
+- Change `RECIPE_VERSION` with every change to a song picture. Tests use only the
+  drawn covers in `tests/synthetic_covers.py`; never commit a real cover.
 - Spotify's `play=false` on a transfer keeps the playback state. It is no pause.
 - Keep status, health, logs, and error envelopes token-safe. Never expose access
   tokens, refresh tokens, client secrets, MQTT passwords, or authorization

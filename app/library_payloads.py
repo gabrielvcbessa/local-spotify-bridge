@@ -2,10 +2,14 @@
 
 from typing import Any
 
-from . import device_targets, runtime
+from . import device_targets, runtime, scene
 from .knob_mqtt import envelope, library_item_payload, library_page_payload, library_root_payload
 from .mqtt_commands import playlist_id_from_uri
 from .spotify import SpotifyClient, compact_playlists, compact_recent_tracks, compact_tracks
+
+
+# The order of all playlists, as last read. It gives the playing one its number in the list.
+playlist_uris: list[str] = []
 
 
 async def refresh_library_and_publish(client: SpotifyClient) -> None:
@@ -13,6 +17,7 @@ async def refresh_library_and_publish(client: SpotifyClient) -> None:
     await runtime.broker.publish_mqtt_retained("library/root", root_payload)
     playlists_payload = await build_full_playlists_payload(client, offset=0, limit=6)
     await runtime.broker.publish_mqtt_retained("library/playlists", playlists_payload)
+    await scene.publish_scene(runtime.broker.current_state)
     page_payload = await build_library_page_payload(
         client,
         request_id=None,
@@ -39,6 +44,7 @@ async def build_library_root_payload(client: SpotifyClient) -> dict[str, Any]:
 
 
 async def fetch_all_playlists(client: SpotifyClient) -> dict[str, Any]:
+    global playlist_uris
     limit = 50
     offset = 0
     total: int | None = None
@@ -60,6 +66,7 @@ async def fetch_all_playlists(client: SpotifyClient) -> dict[str, Any]:
             break
 
     items = sort_playlist_items(items)
+    playlist_uris = [item.get("uri") or "" for item in items]
     return {
         "items": items,
         "limit": len(items),

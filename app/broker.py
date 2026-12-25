@@ -81,8 +81,8 @@ def mqtt_activity_payload_summary(payload: str) -> dict[str, Any]:
     return summary
 
 
-# The knob gives up five seconds after sending. This leaves time for both ways over Wi-Fi.
-COMMAND_RESULT_DEADLINE_SECONDS = 4.3
+# The knob wants an answer within four seconds. This leaves time for both ways over Wi-Fi.
+COMMAND_RESULT_DEADLINE_SECONDS = 3.8
 
 
 @dataclass

@@ -7,6 +7,7 @@ from typing import Any
 import httpx
 
 from . import background, device_targets, knob_state, library_payloads, runtime
+from .clock import clock_payload
 from .errors import FAILED, NOT_ALLOWED, DeviceNotSafeForControl, StartOutcomeUnclear, blames_device, error_envelope
 from .models import PlaybackSnapshot
 from .mqtt_commands import mqtt_command_policy, play_library_item_body, playback_body_from_mqtt
@@ -106,6 +107,9 @@ async def handle_mqtt_request(command: dict[str, Any]) -> dict[str, Any]:
         await knob_state.refresh_and_publish(runtime.spotify, force_publish=True)
         await knob_state.publish_mqtt_status()
         return {"state_version": runtime.broker.version}
+
+    if request_type == "clock":
+        return clock_payload(runtime.settings.time_zone)
 
     raise ValueError(f"Unsupported MQTT request type: {request_type}")
 

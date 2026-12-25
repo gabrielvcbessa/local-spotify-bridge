@@ -133,7 +133,7 @@ OLD_KNOB = {"online": True, "device": "m5-stopwatch", "reason": "heartbeat", "up
 @pytest.mark.parametrize("availability", [OLD_KNOB, None, {"value": "garbage"}])
 async def test_old_knob_gets_only_the_final_answer(broker, availability):
     """Replays a confirmation after 4.6 s: past our deadline, but before the knob gives up at 5 s."""
-    scale = broker_module.COMMAND_RESULT_DEADLINE_SECONDS / 4.3
+    scale = broker_module.COMMAND_RESULT_DEADLINE_SECONDS / 3.8
     broker.last_mqtt_availability = availability
 
     async def handler(_):
