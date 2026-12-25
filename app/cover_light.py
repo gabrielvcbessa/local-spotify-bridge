@@ -4,9 +4,10 @@
 is the last row of the round glass. `light` shows a band of the cover, sharp at the rim and dissolving
 into its own colours above. `glow` is the same light without a picture in it.
 
-The numbers were tuned on the device design. Any change to them, or to the drawing, needs a new
-RECIPE_VERSION in cover_worker.py, because finished pictures are cached. No blocking work of this kind
-belongs in the event loop: cover_worker.py runs it in a process of its own.
+This file can be replaced as a whole. The rest of the bridge uses only RECIPE_VERSION and
+make_light(cover, face=None), whose result has `light`, `glow`, `kind` and `reason`. Any change to a
+picture needs a new RECIPE_VERSION, because finished pictures are cached. cover_worker.py runs it in a
+process of its own, so it may block.
 
 THE RULES, in the order they are tried
 1 FACE     A face box is given: the face whole, 112 px tall, centred, chin on row 200.
@@ -29,6 +30,8 @@ glow. A face in the lower half of a busy photograph can be cut.
 import math
 from collections import namedtuple
 from PIL import Image, ImageFilter
+
+RECIPE_VERSION = "7.1"
 
 Light = namedtuple("Light", "light glow kind reason band felt")
 

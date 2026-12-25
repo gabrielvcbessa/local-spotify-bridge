@@ -708,7 +708,8 @@ class ConnectionBroker:
         remaining = received_at + COMMAND_RESULT_DEADLINE_SECONDS - time.monotonic()
         done, _ = await asyncio.wait({work}, timeout=max(0.0, remaining))
         if not done:
-            # The knob is about to give up. The command goes on, and the retained state shows its end.
+            # The knob is about to give up. The command goes on. The retained state shows its success, and a
+            # late result its failure.
             reply.sent = True
             await self._publish_unconfirmed_result(payload, reply, received_at)
         await work
@@ -786,8 +787,7 @@ class ConnectionBroker:
             cached = self.cached_mqtt_rpc_result(label, message.get("request_id"))
             if cached is not None:
                 response = cached
-                if not reply.sent:
-                    await self._publish_mqtt_rpc_response(result_topic, response)
+                await self._publish_rpc_result(result_topic, response, reply)
                 if label == "command":
                     self.mark_mqtt_command_result(response)
                 self.mark_mqtt_rpc_history(label=label, payload=message, response=response)
@@ -831,8 +831,20 @@ class ConnectionBroker:
             self.mark_mqtt_command_result(response)
         self.mark_mqtt_rpc_history(label=label, payload=message, response=response)
 
-        if not reply.sent:
-            await self._publish_mqtt_rpc_response(result_topic, response)
+        await self._publish_rpc_result(result_topic, response, reply)
+
+    async def _publish_rpc_result(self, result_topic: str, response: dict[str, Any], reply: "_CommandReply") -> None:
+        """After an early answer only a failure is worth a second message; the state shows a success.
+
+        Firmware that knows nothing of late results drops them, because it has no open command with that
+        id any more. Without an id it would take the result for another command, so that is not sent.
+        """
+        if reply.sent:
+            failed = response.get("ok") is False or response.get("state_confirmed") is False
+            if not failed or not response.get("request_id"):
+                return
+            response = response | {"late": True}
+        await self._publish_mqtt_rpc_response(result_topic, response)
 
     async def _publish_mqtt_rpc_response(self, result_topic: str, response: dict[str, Any]) -> None:
         if self._mqtt_client is not None:

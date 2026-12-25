@@ -590,13 +590,15 @@ GET /v1/knob/pictures/<image_id>/<name>.jpg?v=<version>
 ```
 
 `image_id` is the `album_art_id` of the song. The JSON has the `kind` of the light (`face`, `round`, `figure`,
-`field` or `glow`) and for each picture `path`, `version`, `width`, `height` and `bytes`. Use the `path` from
+`field` or `glow`; another recipe may have others) and for each picture `path`, `version`, `width`, `height` and `bytes`. Use the `path` from
 there: with the right `v` the answer may be kept forever. Every answer has a strong `ETag`; `If-None-Match`
 gives 304.
 
 The bridge makes the pictures ahead for the current, the next and the previous song. This takes about half a
 second for one cover, more on a slow server. A request for pictures that do not exist yet waits for them.
-Status 502 or 503 comes with `Retry-After`; a failure is not tried again for a minute. With kind `glow`,
+The current song goes before all others. Status 502 or 503 comes with `Retry-After`; a failure is not tried
+again for a minute. While the song is current, next or previous the bridge then tries again by itself, with
+growing pauses, and `scene` tells when it worked. With kind `glow`,
 `light` shows the same as `glow`.
 
 The JPEGs are baseline. `light` and `glow` have full colour resolution, and are at most 2 of 255 away from the
@@ -606,6 +608,9 @@ the light a few black pixels can decode to values up to 4.
 One process with low priority does the drawing, one cover at a time; it is stopped after
 `COVER_PICTURES_TIMEOUT_SECONDS`. Results stay in `cover-pictures/` next to `DATA_PATH`, up to
 `COVER_PICTURES_CACHE_MAX_BYTES`, and the least recently used go first. `/health.cover_pictures` shows the state.
+
+The drawing is in `app/cover_light.py` alone. To replace it, keep `make_light(cover, face=None)` and
+`RECIPE_VERSION`; a new version makes every picture again.
 
 The bridge does not look for faces. The drawing can use a face box, and works without one.
 
@@ -983,7 +988,9 @@ this answer, and goes on:
 ```
 
 `phase` is `pending` when Spotify has not accepted the command yet. This is not a failure: the retained
-`state` and `status` messages show how it ends. No second result follows.
+`state` and `status` messages show how it ends. Only if the command fails after all, a second result
+follows with the same `request_id`, `"late": true`, and `"ok": false` or `"state_confirmed": false`. Older
+firmware drops it, because that command is no longer open there.
 
 Only a knob that understands this answer gets it: its last `availability` message has the `display`
 field, or the command has `"transfer": true`. Any other knob gets one result, when the command is done.

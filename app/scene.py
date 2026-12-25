@@ -3,6 +3,7 @@
 It is a topic of its own, so firmware that does not know it never receives it.
 """
 
+import logging
 from typing import Any
 
 from . import library_payloads, runtime
@@ -11,6 +12,8 @@ from .knob_mqtt import envelope
 from .models import PlaybackSnapshot
 from .mqtt_contract import MQTT_KNOB_SCHEMA_VERSION
 
+
+logger = logging.getLogger(__name__)
 
 REPEAT_MODES = {"off": "off", "context": "all", "track": "one"}
 
@@ -64,9 +67,22 @@ def _pictures(state: PlaybackSnapshot | None) -> dict[str, Any] | None:
 
 
 async def publish_scene(state: PlaybackSnapshot | None, *, force: bool = False) -> None:
-    await runtime.broker.publish_mqtt_retained(
-        "scene", scene_payload(state, version=runtime.broker.version), force=force
-    )
+    """Never raises: the older messages of the knob must go out whatever happens here."""
+    try:
+        await runtime.broker.publish_mqtt_retained(
+            "scene", scene_payload(state, version=runtime.broker.version), force=force
+        )
+    except Exception:
+        logger.exception("Could not publish the scene")
+
+
+async def update_scene(state: PlaybackSnapshot | None, *, force: bool = False) -> None:
+    """Prepare the pictures and announce them. Never raises."""
+    try:
+        runtime.cover_pictures.prepare(state)
+    except Exception:
+        logger.exception("Could not prepare the song pictures")
+    await publish_scene(state, force=force)
 
 
 async def pictures_changed(image_id: str) -> None:

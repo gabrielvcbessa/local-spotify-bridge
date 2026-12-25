@@ -50,7 +50,8 @@ but follow-up state publications reconcile the UI with Spotify.
 - `app/healthcheck.py`, `docker/entrypoint.py`: container health and user change.
 - `app/image_fetch.py`: the only place that loads images from outside.
 - `app/art.py`: image proxy, resize/cache, and display-ready RGB565 conversion.
-- `app/cover_light.py`: draws the light and the glow from a cover. Pure Python.
+- `app/cover_light.py`: draws the light and the glow from a cover. Can be replaced
+  as a whole; its rules are tested in `tests/test_cover_light.py`.
 - `app/cover_worker.py`: the process that makes and encodes the pictures of a song.
 - `app/cover_pictures.py`: prepares, caches and hands out these pictures.
 - `app/scene.py`, `app/clock.py`: the `scene` message and the clock for the knob.
@@ -135,7 +136,8 @@ changes external state and should only happen when the task calls for it.
 - Every new endpoint that changes something needs `require_api_key`.
 - A command result has to leave within `COMMAND_RESULT_DEADLINE_SECONDS` when the
   knob reports `display` or the command has `transfer:true`. Late commands are
-  then reported as unconfirmed (`ok:true`, `state_confirmed:false`). Older
+  then reported as unconfirmed (`ok:true`, `state_confirmed:false`), and once more
+  with `late:true` if they fail. Older
   firmware shows that as an error, so it gets only the final result.
 - New data for newer firmware goes into the `scene` topic. In older messages, add
   only at the end of an object: firmware takes the first place of a name.

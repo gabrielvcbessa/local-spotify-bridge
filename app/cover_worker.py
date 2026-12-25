@@ -16,17 +16,19 @@ from io import BytesIO
 
 from PIL import Image, ImageFile
 
+from . import cover_light
 from .art import center_crop_square
-from .cover_light import S2L, l2s, lum, make_light
 
 
 # Pillow's default buffer is too small for a very busy cover at high quality.
 ImageFile.MAXBLOCK = 2**20
 
-# Part of every cache name. Change it with anything that changes a picture: rules, drawing or encoding.
-RECIPE_VERSION = "7.1"
+# Part of every cache name. The first half belongs to the drawing. Change the second half with anything
+# in this file that changes a picture.
+RECIPE_VERSION = f"{cover_light.RECIPE_VERSION}-1"
 MAGIC = "cover-bundle-1"
 SIZE = 466
+LIGHT_SIZE = (466, 232)
 HELD_LUMINANCE = 0.24
 
 # (JPEG quality, chroma subsampling), best first. Busy covers take the first one that fits. The light
@@ -41,20 +43,36 @@ class BadBundle(ValueError):
     """The data is damaged or belongs to another recipe."""
 
 
+def _to_linear(value: float) -> float:
+    return value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
+
+
+def _to_srgb(value: float) -> float:
+    return value * 12.92 if value <= 0.0031308 else 1.055 * value ** (1 / 2.4) - 0.055
+
+
+LINEAR = [_to_linear(level / 255) for level in range(256)]
+
+
+def luminances(image: Image.Image) -> list[float]:
+    data = image.tobytes()
+    return [
+        0.2126 * LINEAR[data[i]] + 0.7152 * LINEAR[data[i + 1]] + 0.0722 * LINEAR[data[i + 2]]
+        for i in range(0, len(data), 3)
+    ]
+
+
 def held_down(cover: Image.Image) -> Image.Image:
     """The cover for a dark bedroom: the 97th percentile of its luminance is at most 0.24.
 
     The factor works on linear light, so the colours stay. A darker cover is not made brighter.
     """
-    pixels = cover.tobytes()
-    ordered = sorted(
-        lum((S2L[pixels[i]], S2L[pixels[i + 1]], S2L[pixels[i + 2]])) for i in range(0, len(pixels), 3)
-    )
+    ordered = sorted(luminances(cover))
     bright = ordered[int(len(ordered) * 0.97)]
     if bright <= HELD_LUMINANCE:
         return cover
     factor = HELD_LUMINANCE / bright
-    return cover.point([round(l2s(S2L[i] * factor) * 255) for i in range(256)] * 3)
+    return cover.point([round(_to_srgb(level * factor) * 255) for level in LINEAR] * 3)
 
 
 def encode(image: Image.Image, steps: tuple[tuple[int, int], ...], max_bytes: int) -> bytes:
@@ -75,7 +93,10 @@ def make_bundle(raw: bytes, face: tuple[float, float, float, float] | None = Non
         cover = center_crop_square(image.convert("RGB"))
     if cover.size != (SIZE, SIZE):
         cover = cover.resize((SIZE, SIZE), Image.Resampling.LANCZOS)
-    result = make_light(cover, face)
+    result = cover_light.make_light(cover, face)
+    for image in (result.light, result.glow):
+        if image.size != LIGHT_SIZE or image.mode != "RGB":
+            raise ValueError(f"The drawing gave {image.mode} {image.size}, not RGB {LIGHT_SIZE}.")
     pictures = {
         "cover": (cover, COVER_STEPS),
         "held": (held_down(cover), COVER_STEPS),

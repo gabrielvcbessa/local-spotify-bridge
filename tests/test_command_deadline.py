@@ -114,7 +114,41 @@ async def test_failure_before_the_deadline_is_still_a_failure(broker):
 
 
 @pytest.mark.asyncio
-async def test_late_failure_is_not_sent_twice(broker):
+@pytest.mark.parametrize("raises", [True, False])
+async def test_a_failure_after_the_early_answer_is_told(broker, raises):
+    async def handler(_):
+        await asyncio.sleep(0.2)
+        if raises:
+            raise RuntimeError("late")
+        return {"ok": False, "state_confirmed": False, "reason": "state_not_confirmed"}
+
+    broker.set_mqtt_command_handler(handler)
+    await send(broker)
+
+    (_, early), (_, late) = broker._mqtt_client.results
+    assert (early["ok"], early["confirmation_reason"], "late" in early) == (True, "deadline_reached", False)
+    assert (late["ok"], late["request_id"], late["late"]) == (False, "r1", True)
+    assert late["error_envelope"]["code"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_a_late_failure_without_an_id_is_not_sent(broker):
+    """Older firmware gives a result without an id to its only open command, which may be another one."""
+
+    async def handler(_):
+        await asyncio.sleep(0.2)
+        raise RuntimeError("late")
+
+    broker.set_mqtt_command_handler(handler)
+    await broker._handle_mqtt_message("rotary/knob/command", '{"type":"next"}')
+
+    assert len(broker._mqtt_client.results) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_old_knob_gets_one_failure_without_the_late_mark(broker):
+    broker.last_mqtt_availability = OLD_KNOB
+
     async def handler(_):
         await asyncio.sleep(0.2)
         raise RuntimeError("late")
@@ -122,8 +156,8 @@ async def test_late_failure_is_not_sent_twice(broker):
     broker.set_mqtt_command_handler(handler)
     await send(broker)
 
-    assert len(broker._mqtt_client.results) == 1
-    assert broker.last_mqtt_command_result["ok"] is False
+    [(_, result)] = broker._mqtt_client.results
+    assert (result["ok"], "late" in result) == (False, False)
 
 
 OLD_KNOB = {"online": True, "device": "m5-stopwatch", "reason": "heartbeat", "uptime_ms": 1}

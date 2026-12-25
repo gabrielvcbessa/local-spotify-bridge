@@ -1,6 +1,7 @@
 import asyncio
 import io
 import time
+from pathlib import Path
 
 import pytest
 import synthetic_covers
@@ -10,7 +11,7 @@ from app import cover_pictures as module
 from app import main, runtime
 from app.config import Settings
 from app.cover_pictures import CoverPictures, PicturesUnavailable, run_worker
-from app.cover_worker import RECIPE_VERSION, make_bundle
+from app.cover_worker import RECIPE_VERSION, make_bundle, read_bundle
 from app.image_fetch import ImageUnavailable
 from app.models import PlaybackSnapshot
 
@@ -70,7 +71,9 @@ def song(current, following=None, previous=None):
 
 
 async def ahead(bench):
-    await bench.pictures._ahead
+    while bench.pictures._tasks:
+        await asyncio.wait(list(bench.pictures._tasks.values()))
+        await asyncio.sleep(0)
 
 
 async def test_the_real_worker_makes_the_same_pictures_in_a_process():
@@ -124,13 +127,19 @@ async def test_neighbours_are_prepared_in_order_and_kept_on_disk(bench):
     assert bench.pictures.state_of(TWO) == "ready"
 
     bench.restart()
-    assert (await bench.pictures.get(TWO)).header["kind"] == "glow"
+    assert (await bench.pictures.get(TWO)).image_id == TWO
     assert bench.made == 3
+
+
+async def until(condition):
+    async with asyncio.timeout(2):
+        while not condition():
+            await asyncio.sleep(0.001)
 
 
 async def test_a_new_state_replaces_the_waiting_covers(bench):
     bench.pictures.prepare(song(ONE, TWO, THREE))
-    await asyncio.sleep(0.005)
+    await until(lambda: bench.made)
     bench.pictures.prepare(song(FOUR, ONE))
     await ahead(bench)
     assert [url[-40:] for url in bench.fetched] == [ONE, FOUR]
@@ -183,6 +192,108 @@ async def test_too_many_waiting_covers_are_refused(bench):
     await asyncio.gather(*tasks)
 
 
+async def test_the_current_song_goes_first_when_others_wait(bench):
+    others = [f"{number:040d}" for number in range(module.MAX_WAITING)]
+    tasks = [asyncio.create_task(bench.pictures.get(image_id)) for image_id in others]
+    await until(lambda: bench.made)
+
+    bench.pictures.prepare(song(ONE, TWO))
+    await asyncio.gather(*tasks)
+
+    order = [url[-40:] for url in bench.fetched]
+    assert order.index(ONE) <= 2  # Only a cover that was already in work comes before.
+    assert order.index(TWO) == order.index(ONE) + 1
+    assert set(order) == {ONE, TWO, *others}
+
+
+async def test_the_knob_may_ask_for_its_song_when_others_wait(bench):
+    tasks = [asyncio.create_task(bench.pictures.get(f"{number:040d}")) for number in range(module.MAX_WAITING)]
+    await asyncio.sleep(0)
+    bench.pictures.prepare(song(ONE))
+    assert (await bench.pictures.get(ONE)).image_id == ONE
+    await asyncio.gather(*tasks)
+
+
+async def test_going_back_at_once_still_makes_the_cover(bench):
+    bench.pictures.prepare(song(ONE, TWO))
+    await until(lambda: bench.made)
+    bench.pictures.prepare(song(THREE))
+    bench.pictures.prepare(song(TWO))
+    await ahead(bench)
+    assert bench.pictures.state_of(TWO) == "ready"
+    assert THREE not in [url[-40:] for url in bench.fetched]
+
+
+async def test_a_worker_that_cannot_start_is_a_remembered_failure(tmp_path, monkeypatch):
+    async def cannot_start(*_args, **_options):
+        raise OSError("no more processes")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", cannot_start)
+    bench = Bench(tmp_path, worker=run_worker)
+    for _ in range(5):
+        bench.pictures.prepare(song(ONE))
+        await until(lambda: bench.pictures.state_of(ONE) == "failed")
+        await asyncio.sleep(0.01)
+    assert len(bench.fetched) == 1
+    with pytest.raises(PicturesUnavailable) as caught:
+        await bench.pictures.get(ONE)
+    assert caught.value.status_code == 503
+    await bench.pictures.stop()
+
+
+async def test_a_failed_download_is_tried_again_and_announced(tmp_path, monkeypatch):
+    monkeypatch.setattr(module, "RETRY_AFTER_SECONDS", 0.05)
+    bench = Bench(tmp_path, fetch_error=ImageUnavailable(500))
+    told = []
+
+    async def ready(image_id):
+        told.append((image_id, bench.pictures.state_of(image_id)))
+
+    bench.pictures.set_ready_handler(ready)
+    bench.pictures.prepare(song(ONE))
+    await until(lambda: told)
+    assert told == [(ONE, "failed")]
+    bench.fetch_error = None
+    await until(lambda: len(told) == 2)
+    assert told[1] == (ONE, "ready")
+
+
+async def test_the_pauses_grow_and_end_with_the_song(tmp_path, monkeypatch):
+    monkeypatch.setattr(module, "RETRY_AFTER_SECONDS", 0.02)
+    bench = Bench(tmp_path, fetch_error=ImageUnavailable(404))
+    bench.pictures.prepare(song(ONE))
+    await asyncio.sleep(0.4)
+    count = len(bench.fetched)
+    assert 3 <= count <= 5  # After 0.02, 0.04, 0.08 and 0.16 s.
+    bench.pictures.prepare(song(None))
+    await asyncio.sleep(0.4)
+    assert len(bench.fetched) == count
+
+
+async def test_status_survives_files_that_disappear(bench, monkeypatch):
+    await bench.pictures.get(ONE)
+    await bench.pictures.get(TWO)
+    stat = Path.stat
+
+    def gone(path, **options):
+        if path.name.startswith(ONE):
+            raise FileNotFoundError(path)
+        return stat(path, **options)
+
+    monkeypatch.setattr(Path, "stat", gone)
+    assert (bench.pictures.status()["files"], bench.pictures.status()["bytes"]) == (1, len(BUNDLE))
+
+
+async def test_a_folder_without_access_is_like_an_empty_one(bench, monkeypatch):
+    def denied(*_args, **_options):
+        raise PermissionError
+
+    monkeypatch.setattr(Path, "exists", denied)
+    monkeypatch.setattr(Path, "iterdir", denied)
+    assert bench.pictures.state_of(ONE) == "preparing"
+    assert bench.pictures.status()["files"] == 0
+
+
 async def test_the_disk_cache_is_bounded_and_forgets_other_recipes(tmp_path):
     bench = Bench(tmp_path, COVER_PICTURES_CACHE_MAX_BYTES=int(len(BUNDLE) * 2.5))
     folder = tmp_path / "cover-pictures"
@@ -209,7 +320,7 @@ async def test_a_full_disk_does_not_cost_the_pictures(bench, tmp_path):
 
 async def test_stop_ends_the_work(bench):
     bench.pictures.prepare(song(ONE, TWO))
-    await asyncio.sleep(0.005)
+    await until(lambda: bench.made)
     await bench.pictures.stop()
     assert bench.made <= 1
     assert bench.pictures._tasks == {}
@@ -228,7 +339,7 @@ def test_the_description_leads_to_every_picture(client):
     answer = client.get(f"/v1/knob/pictures/{ONE}.json")
     body = answer.json()
     assert len(answer.content) < 1000
-    assert (body["image_id"], body["kind"], body["recipe"], body["face"]) == (ONE, "glow", RECIPE_VERSION, False)
+    assert (body["image_id"], body["kind"], body["recipe"], body["face"]) == (ONE, read_bundle(BUNDLE)[0]["kind"], RECIPE_VERSION, False)
     sizes = {name: (item["width"], item["height"]) for name, item in body["pictures"].items()}
     assert sizes == {"cover": (466, 466), "held": (466, 466), "light": (466, 232), "glow": (466, 232)}
     for item in body["pictures"].values():
@@ -264,6 +375,15 @@ def test_a_failure_is_not_cached_by_the_device(client, bench):
     bench.fetch_error = ImageUnavailable()
     answer = client.get(f"/v1/knob/pictures/{ONE}.json")
     assert (answer.status_code, answer.headers["cache-control"], answer.headers["retry-after"]) == (502, "no-store", "60")
+
+
+def test_a_worker_that_cannot_start_is_no_server_error(client, bench):
+    async def cannot_start(*_):
+        raise OSError("no more processes")
+
+    bench.worker = cannot_start
+    answer = client.get(f"/v1/knob/pictures/{ONE}.json")
+    assert (answer.status_code, answer.headers["retry-after"]) == (503, "60")
 
 
 def test_switched_off(client, bench):

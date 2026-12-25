@@ -97,6 +97,28 @@ async def test_full_state_on_request_includes_the_scene(monkeypatch, published):
     assert [(key, force) for key, _, force in published] == [("scene", True), ("control_state", True), ("status", True)]
 
 
+@pytest.mark.parametrize("broken", ["prepare", "state_of", "scene_payload"])
+async def test_a_fault_in_the_new_parts_never_stops_the_state(monkeypatch, broken):
+    """Through the real broker: the `state` message has to arrive."""
+
+    def fault(*_args, **_options):
+        raise PermissionError("cover-pictures")
+
+    topics = []
+    monkeypatch.setattr(runtime.settings, "cover_pictures_enabled", True)
+    monkeypatch.setattr(runtime.cover_pictures, "prepare", lambda _: None)
+    monkeypatch.setattr(scene if broken == "scene_payload" else runtime.cover_pictures, broken, fault)
+    monkeypatch.setattr(knob_state.artwork, "schedule_mqtt_art_publish", lambda *_: None)
+    monkeypatch.setattr(runtime.broker, "_mqtt_snapshot_factory", knob_state.mqtt_knob_snapshot)
+    monkeypatch.setattr(runtime.broker, "_mqtt_client", object())
+    monkeypatch.setattr(runtime.broker, "_publish_mqtt_json", lambda topic, *_, **__: topics.append(topic))
+
+    await runtime.broker.publish("playback.changed", state())
+
+    assert runtime.broker.mqtt_topic("state") in topics
+    assert runtime.broker.mqtt_topic("control_state") in topics
+
+
 async def _nothing():
     return None
 

@@ -140,8 +140,7 @@ async def delayed_refresh_and_publish(client: SpotifyClient, delay_seconds: floa
 
 
 async def mqtt_knob_snapshot(version: int, state, force_publish: bool = False) -> dict[str, Any]:
-    runtime.cover_pictures.prepare(state)
-    await scene.publish_scene(state, force=force_publish)
+    await scene.update_scene(state, force=force_publish)
     art_options = artwork.mqtt_art_options()
     context_name = await resolved_context_name(runtime.spotify, state, resolve_inline=False)
     snapshot = knob_snapshot(
