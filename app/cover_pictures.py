@@ -1,6 +1,6 @@
 """The pictures of a song for the knob: made ahead, kept on disk, handed out by image id.
 
-One file per cover and recipe holds all four pictures. The work happens in app/cover_worker.py, one cover
+One file per cover and recipe holds all its pictures. The work happens in app/cover_worker.py, one cover
 at a time, in a process that is stopped when it takes too long.
 """
 

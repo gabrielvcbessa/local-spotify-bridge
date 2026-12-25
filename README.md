@@ -575,31 +575,42 @@ The knob should compare `knob_art_version`; if unchanged, it can skip fetching a
 
 ## Song Pictures
 
-Four JPEG files for each cover, for a round 466 x 466 display:
+Five JPEG files for each cover, for a round 466 x 466 display. The numbers are from 40 ordinary album covers:
 
 | Name | Size | What | Typical | Limit |
 | --- | --- | --- | --- | --- |
-| `cover` | 466 x 466 | the cover as it is | 10 to 90 kB | 90 kB |
-| `held` | 466 x 466 | the cover for a dark bedroom: the 97th percentile of its luminance is at most 0.24 | 8 to 50 kB | 50 kB |
-| `light` | 466 x 232 | a band of the cover as light, black outside; the last row is the last row of the glass | 13 to 36 kB | 40 kB |
-| `glow` | 466 x 232 | the same light without a picture in it | 8 to 12 kB | 15 kB |
+| `cover` | 466 x 466 | the cover as it is | 70 kB | 85 kB |
+| `held` | 466 x 466 | the cover for a dark bedroom: the 97th percentile of its luminance is at most 0.24 | 39 kB | 45 kB |
+| `light` | 466 x 232 | the light behind the words, black outside; the last row is the last row of the glass | 18 kB | 35 kB |
+| `glow` | 466 x 232 | the same light without a picture in it | 12 kB | 14 kB |
+| `tile` | 120 x 120 | the whole cover, small; mean luminance at most 0.30, 98th percentile at most 0.75 | 13 kB | 20 kB |
+
+All five are 152 kB on average and stay under 200 kB. `held` is only for bedrooms.
+
+The `kind` tells how to show the song:
+
+- `tile`: a busy cover, which is the normal case. No band of it can be cut out well, so the device draws `tile`
+  over the light. `light` is a weaker `glow`, a halo; both have no picture in them.
+- `band`: a calm cover. `light` shows a sharp band of it.
+- `glow`: a cover with nothing to show. `light` looks like `glow`.
+
+Every cover has a `tile`, so the device may choose it for the other kinds too. It then belongs on `glow`,
+because `light` already has a picture in it. The tile is square and has no edge; the device rounds its corners.
 
 ```text
 GET /v1/knob/pictures/<image_id>.json
 GET /v1/knob/pictures/<image_id>/<name>.jpg?v=<version>
 ```
 
-`image_id` is the `album_art_id` of the song. The JSON has the `kind` of the light (`face`, `round`, `figure`,
-`field` or `glow`; another recipe may have others) and for each picture `path`, `version`, `width`, `height` and `bytes`. Use the `path` from
-there: with the right `v` the answer may be kept forever. Every answer has a strong `ETag`; `If-None-Match`
+`image_id` is the `album_art_id` of the song. The JSON has the `kind`, and for each picture `path`, `version`, `width`, `height` and
+`bytes`. Use the `path` from there: with the right `v` the answer may be kept forever. Every answer has a strong `ETag`; `If-None-Match`
 gives 304.
 
 The bridge makes the pictures ahead for the current, the next and the previous song. This takes about half a
 second for one cover, more on a slow server. A request for pictures that do not exist yet waits for them.
 The current song goes before all others. Status 502 or 503 comes with `Retry-After`; a failure is not tried
 again for a minute. While the song is current, next or previous the bridge then tries again by itself, with
-growing pauses, and `scene` tells when it worked. With kind `glow`,
-`light` shows the same as `glow`.
+growing pauses, and `scene` tells when it worked.
 
 The JPEGs are baseline. `light` and `glow` have full colour resolution, and are at most 2 of 255 away from the
 drawing in the mean of 8 x 8 pixels, so a 4 x 4 ordered dither to RGB565 shows no bands. Next to the edge of
@@ -609,8 +620,9 @@ One process with low priority does the drawing, one cover at a time; it is stopp
 `COVER_PICTURES_TIMEOUT_SECONDS`. Results stay in `cover-pictures/` next to `DATA_PATH`, up to
 `COVER_PICTURES_CACHE_MAX_BYTES`, and the least recently used go first. `/health.cover_pictures` shows the state.
 
-The drawing is in `app/cover_light.py` alone. To replace it, keep `make_light(cover, face=None)` and
-`RECIPE_VERSION`; a new version makes every picture again.
+The drawing is in `app/cover_light.py` alone. To replace it, keep `make_light(cover, face=None)`, `TILE` and
+`RECIPE_VERSION`; a new version makes every picture again. The constant `TILE` is the side of the tile and part
+of that version. The device takes the size from the JSON.
 
 The bridge does not look for faces. The drawing can use a face box, and works without one.
 

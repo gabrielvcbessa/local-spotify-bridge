@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from app import cover_pictures as module
 from app import main, runtime
 from app.config import Settings
+from app.cover_light import TILE
 from app.cover_pictures import CoverPictures, PicturesUnavailable, run_worker
 from app.cover_worker import RECIPE_VERSION, make_bundle, read_bundle
 from app.image_fetch import ImageUnavailable
@@ -338,10 +339,10 @@ def client(bench, monkeypatch):
 def test_the_description_leads_to_every_picture(client):
     answer = client.get(f"/v1/knob/pictures/{ONE}.json")
     body = answer.json()
-    assert len(answer.content) < 1000
+    assert len(answer.content) < 1200
     assert (body["image_id"], body["kind"], body["recipe"], body["face"]) == (ONE, read_bundle(BUNDLE)[0]["kind"], RECIPE_VERSION, False)
     sizes = {name: (item["width"], item["height"]) for name, item in body["pictures"].items()}
-    assert sizes == {"cover": (466, 466), "held": (466, 466), "light": (466, 232), "glow": (466, 232)}
+    assert sizes == {"cover": (466, 466), "held": (466, 466), "light": (466, 232), "glow": (466, 232), "tile": (TILE, TILE)}
     for item in body["pictures"].values():
         picture = client.get(item["path"])
         assert picture.headers["content-type"] == "image/jpeg"

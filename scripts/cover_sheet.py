@@ -2,7 +2,7 @@
 
     python scripts/cover_sheet.py path/to/covers sheet.png
 
-Each row shows the cover, the held-down cover, the light and the glow, exactly as the knob decodes them,
+Each row shows the cover, the held-down cover, the light, the glow and the tile, exactly as the knob decodes them,
 with the rule that was used and the sizes. Nothing leaves this computer. Do not commit real covers.
 """
 
@@ -16,11 +16,12 @@ from PIL import Image, ImageDraw
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from app import cover_light  # noqa: E402
 from app.cover_worker import make_bundle, read_bundle  # noqa: E402
 
 SUFFIXES = {".jpg", ".jpeg", ".png", ".webp"}
 SIDE, GAP, TEXT = 233, 12, 34
-WIDTHS = {"cover": SIDE, "held": SIDE, "light": 466, "glow": 466}
+WIDTHS = {"cover": SIDE, "held": SIDE, "light": 466, "glow": 466, "tile": cover_light.TILE}
 
 
 def draw_row(path: Path) -> tuple[Image.Image, str]:
@@ -28,7 +29,7 @@ def draw_row(path: Path) -> tuple[Image.Image, str]:
     header, files = read_bundle(make_bundle(path.read_bytes()))
     seconds = time.perf_counter() - started
     total = sum(len(data) for data in files.values())
-    row = Image.new("RGB", (sum(WIDTHS.values()) + GAP * 5, SIDE + TEXT + GAP), (24, 24, 24))
+    row = Image.new("RGB", (sum(WIDTHS.values()) + GAP * (len(WIDTHS) + 1), SIDE + TEXT + GAP), (24, 24, 24))
     x = GAP
     for name, width in WIDTHS.items():
         image = Image.open(BytesIO(files[name]))

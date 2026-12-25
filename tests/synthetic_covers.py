@@ -75,6 +75,22 @@ def landscape():
     return image.filter(ImageFilter.GaussianBlur(2))
 
 
+def collage():
+    """What most covers are: people, lettering and pictures over everything."""
+    image = landscape()
+    draw = ImageDraw.Draw(image)
+    source = random.Random(7)
+    for x in (90, 260, 430):
+        draw.ellipse((x - 20, 300, x + 170, 640), fill=tuple(source.randrange(30, 220) for _ in range(3)))
+        draw.ellipse((x, 150, x + 130, 320), fill=(source.randrange(120, 230), 140, 110))
+        draw.line((x + 40, 270, x + 95, 270), fill=(90, 20, 20), width=8)
+    for x in range(40, 600, 36):
+        draw.rectangle((x, 480, x + 16, 590), fill=(250, 220, 40))
+        top = 480 + source.randrange(90)
+        draw.rectangle((x, top, x + 34, top + 18), fill=(250, 220, 40))
+    return image
+
+
 ALL = {
-    draw.__name__: draw for draw in (white, black, disc, rings, portrait, lettering, busy, landscape)
+    draw.__name__: draw for draw in (white, black, disc, rings, portrait, lettering, busy, landscape, collage)
 }

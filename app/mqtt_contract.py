@@ -238,7 +238,7 @@ def mqtt_knob_config_payload(
     if cover_pictures:
         payload["cover_pictures"] = {
             "description": "/v1/knob/pictures/{image_id}.json",
-            "names": ["cover", "held", "light", "glow"],
+            "names": ["cover", "held", "light", "glow", "tile"],
             "format": "jpeg",
         }
     return payload

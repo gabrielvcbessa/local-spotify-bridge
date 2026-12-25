@@ -50,7 +50,7 @@ but follow-up state publications reconcile the UI with Spotify.
 - `app/healthcheck.py`, `docker/entrypoint.py`: container health and user change.
 - `app/image_fetch.py`: the only place that loads images from outside.
 - `app/art.py`: image proxy, resize/cache, and display-ready RGB565 conversion.
-- `app/cover_light.py`: draws the light and the glow from a cover. Can be replaced
+- `app/cover_light.py`: draws the light, the glow and the tile from a cover. Can be replaced
   as a whole; its rules are tested in `tests/test_cover_light.py`.
 - `app/cover_worker.py`: the process that makes and encodes the pictures of a song.
 - `app/cover_pictures.py`: prepares, caches and hands out these pictures.

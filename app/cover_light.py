@@ -1,39 +1,49 @@
 """The light made of an album cover, and the recipe that chooses it without a person.
 
-`make_light(cover, face=None)` returns two 466 x 232 RGB pictures, black outside the light; the last row
-is the last row of the round glass. `light` shows a band of the cover, sharp at the rim and dissolving
-into its own colours above. `glow` is the same light without a picture in it.
+`make_light(cover, face=None)` returns two 466 x 232 RGB pictures, black outside the light, whose last row
+is the last row of the round glass, and one small square:
 
-This file can be replaced as a whole. The rest of the bridge uses only RECIPE_VERSION and
-make_light(cover, face=None), whose result has `light`, `glow`, `kind` and `reason`. Any change to a
+light   what stands behind the words. For the kind `tile` a halo, otherwise a sharp band of the cover that
+        dissolves into its own colours above
+glow    the same light without a picture in it
+tile    the whole cover, small and held to a brightness. Made for every cover; the device cuts the corners
+        and puts it on the light. Only the kind `tile` needs it, the others may use it on their glow
+
+This file can be replaced as a whole. The rest of the bridge uses only RECIPE_VERSION, TILE and
+make_light(cover, face=None), whose result has `light`, `glow`, `tile`, `kind` and `reason`. Any change to a
 picture needs a new RECIPE_VERSION, because finished pictures are cached. cover_worker.py runs it in a
 process of its own, so it may block.
 
 THE RULES, in the order they are tried
-1 FACE     A face box is given: the face whole, 112 px tall, centred, chin on row 200.
-2 FLAT     Hardly any edge, or a thing on a plain ground that covers almost nothing: no band is good -> glow.
-3 ROUND    One round thing would look like an eye when it stands whole in the lens. A disc is set with its
-           centre on the rim: a rising sun. Rings are set with the centre below the rim: arcs, not an iris.
-4 FIGURE   A thing on a plain ground is fitted whole when it can be. It is cut from below, never from above,
-           because a face nobody boxed is the top of such a thing.
-5 FIELD    A picture all over. A photograph is drawn smaller and read from above, a graphic larger. The band
-           is the one whose clearly lit window holds most detail and colour.
-6 LETTERS  A line of lettering must be clear and whole, or not there. Rules 3 to 5 move the band or draw it
-           smaller to make it so; when they cannot -> glow. With a face box the face wins.
-7 AMOUNT   Every picture is brought to the same felt brightness: a white cover is a soft pearl and a black
-           one is not dead. Light and glow of a song give the same amount.
+1 FLAT     Hardly any edge, or a thing on a plain ground that covers almost nothing -> glow.
+2 ROUND    One round thing: a disc is set with its centre on the rim (a rising sun), rings with the centre
+           below the rim (arcs, not an iris).
+3 CALM?    A cover is calm when most of its cells hardly differ from their neighbours: flat colour, drawn
+           shapes, a studio portrait. Only a calm cover is shown as a sharp band (rules 4 to 6). Every
+           other cover -> tile, because any cut through people and lettering halves a face or a word.
+4 FACE     Calm, and a face box is given: the face whole, 112 px tall, centred, chin on row 200.
+5 FIGURE / FIELD   A thing on a plain ground is fitted whole from its top. A picture all over gives its
+           richest band: a photograph smaller and read from above, a graphic larger.
+6 LETTERS  A line of lettering must be clear and whole. The band moves or shrinks to make it so; when that
+           cannot be -> tile, where every word is whole.
+7 TILE     The whole cover, never cut or out of focus. It is not brought to an equal brightness, only held:
+           mean luminance at most TILE_MEAN, 98th percentile at most TILE_P98.
+8 MASSES   The colours of the cover as light, each in its place: five colours, and each of 8 x 5 fields takes
+           the one with most weight in it. A vote, not an average, which would go brown. It is the halo and
+           the glow of a tile.
+9 AMOUNT   Sharp pictures and glows are brought to the same felt brightness: a white cover is a soft pearl
+           and a black one is not dead.
 
-Known limits: only large, hard, two-tone lettering is found. A dark portrait without a face box becomes a
-glow. A face in the lower half of a busy photograph can be cut.
+Known limits: only large, hard, two-tone lettering is found, so a calm cover with soft or small lettering can
+be cut. A dark portrait becomes a glow.
 """
 
 import math
 from collections import namedtuple
 from PIL import Image, ImageFilter
 
-RECIPE_VERSION = "7.1"
-
-Light = namedtuple("Light", "light glow kind reason band felt")
+Light = namedtuple("Light", "light glow tile kind reason band felt")
+SHARP_CALM = True  # False: every cover that is not flat becomes a tile (one look for all)
 
 W, H, CX = 466, 232, 232.5
 BW = 372  # a graphic cover is drawn this wide (0.8 of the glass)
@@ -59,17 +69,33 @@ FACE_PX, CHIN_ROW, BW_MIN = 112, 200, 260
 FELT = 3000.0  # the amount of light of every picture: sum over pixels of  Y + 0.25 (max - min)  in linear light
 FELT_TOL = 0.08  # ... within 8 %
 LIFT = (0.2, 6.0)  # how far the exposure may be moved to get there
-FLAT_DETAIL = 0.012  # rule 2: share of cells (64 x 64) with an edge stronger than 24/255
-FLAT_MASS = 0.05  # rule 2: share of the cover that differs from a plain ground
+FLAT_DETAIL = 0.012  # rule 1: share of cells (64 x 64) with an edge stronger than 24/255
+FLAT_MASS = 0.05  # rule 1: share of the cover that differs from a plain ground
 GROUND = 0.07  # the border counts as one colour when its cells differ from their mean by less than this (of 255, average)
-ROUND_MIN = 0.80  # rule 3: share of the variance inside the disc that the rings explain
-RING_DROP = 0.45  # rule 3: rings: centre this much of the outer radius below the rim
-TOP_ROW = 88  # rule 4: the top of the thing
+ROUND_MIN = 0.80  # rule 2: share of the variance inside the disc that the rings explain
+RING_DROP = 0.45  # rule 2: rings: centre this much of the outer radius below the rim
+TOP_ROW = 88  # rule 5: the top of the thing
 LETTER_MIN = (
     0.045,
     0.20,
 )  # rule 6: a line of lettering counts from this height and width (of the cover)
 SHIFT = 60  # rule 6: how far the band may move to save a line
+CALM = 0.65  # rule 3: share of calm cells from which a cover may be shown as a sharp band
+TILE = 120  # The side of the tile in pixels. It is part of RECIPE_VERSION, so another size makes every picture again.
+RECIPE_VERSION = f"8.{TILE}"
+TILE_MEAN, TILE_P98 = 0.30, 0.75  # rule 7: a light cover is held to these (linear luminance)
+HALO_FELT = 2400.0  # rule 7: the light under the tile (before the tile covers its middle)
+MASS_K, MASS_GRID, MASS_BLUR = (
+    5,
+    (8, 5),
+    18,
+)  # rule 8: colours, fields, blur radius in picture pixels
+MASS_BOX = (
+    33,
+    44,
+    400,
+    188,
+)  # rule 8: where the squeezed cover lies in the picture: x, row, width, height
 
 
 def s2l(c):
@@ -180,6 +206,22 @@ def _read(cover):
         k = (c[0] >> 4, c[1] >> 4, c[2] >> 4)
         q[k] = q.get(k, 0) + 1
     graphic = sum(sorted(q.values(), reverse=True)[:6]) / len(p) >= 0.60
+    c6 = _data(cover.resize((64, 64), Image.BOX))
+    calm = 0
+    for y in range(1, 63):
+        for x in range(1, 63):
+            a = c6[y * 64 + x]
+            ok = True
+            for b in (
+                c6[y * 64 + x - 1],
+                c6[y * 64 + x + 1],
+                c6[y * 64 + x - 64],
+                c6[y * 64 + x + 64],
+            ):
+                if abs(a[0] - b[0]) >= 10 or abs(a[1] - b[1]) >= 10 or abs(a[2] - b[2]) >= 10:
+                    ok = False
+                    break
+            calm += ok
     return dict(
         n=n,
         sal=sal,
@@ -190,6 +232,7 @@ def _read(cover):
         xs=span(0),
         ys=span(1),
         graphic=graphic,
+        calm=calm / 3844.0,
     )
 
 
@@ -400,21 +443,15 @@ def _field_top(rd, bw, lines):
 
 
 def choose(cover, face=None):
-    """-> (kind, reason, bw, top, px0). kind 'glow' means: no band."""
+    """-> (kind, reason, bw, top, px0). 'glow': no picture. 'tile': the whole cover, small."""
     cover = cover.convert("RGB")
 
     def centre(bw):
         return (W - bw) // 2
 
-    if face:
-        bw = int(round(min(BW, max(BW_MIN, FACE_PX / (face[3] - face[1])))))
-        return (
-            "face",
-            "face box",
-            bw,
-            int(round(face[3] * bw)) - CHIN_ROW,
-            int(round(CX - (face[0] + face[2]) / 2 * bw)),
-        )
+    def tile(why):
+        return "tile", why, TILE, 0, 0
+
     rd = _read(cover)
     if rd["detail"] < FLAT_DETAIL:
         return (
@@ -433,6 +470,7 @@ def choose(cover, face=None):
             centre(BW),
         )
     lines = _letters(cover)
+    busy = "busy: %d %% of the cover is calm" % round(rd["calm"] * 100)
     sc, rx, ry, rr, rings = _round(cover)
     if sc >= ROUND_MIN and 0.08 <= rr <= 0.50:
         if rings < 2:
@@ -446,12 +484,17 @@ def choose(cover, face=None):
         px0 = int(round(CX - rx * bw))
         if _cuts(lines, bw, top, px0) == 0:
             return "round", why, bw, top, px0
+        return tile("lettering would be cut beside the round thing")
+    if rd["calm"] < CALM or not SHARP_CALM:
+        return tile(busy)
+    if face:
+        bw = int(round(min(BW, max(BW_MIN, FACE_PX / (face[3] - face[1])))))
         return (
-            "glow",
-            "lettering would be cut beside the round thing",
-            BW,
-            (BW - H) // 2,
-            centre(BW),
+            "face",
+            "calm, face box",
+            bw,
+            int(round(face[3] * bw)) - CHIN_ROW,
+            int(round(CX - (face[0] + face[2]) / 2 * bw)),
         )
     if rd["plain"]:
         y0, y1 = rd["ys"]
@@ -488,7 +531,7 @@ def choose(cover, face=None):
         t = _settle(lines, bw, top, px0, lo, hi)
         if t is not None:
             return kind, why + ", moved for the lettering", bw, t, px0
-    return "glow", "lettering would be cut", BW, (BW - H) // 2, centre(BW)
+    return tile("lettering would be cut")
 
 
 # ---------------------------------------------------------------- drawing
@@ -648,7 +691,7 @@ def _render(band, gain, lift, glow_only, s):
 
 
 def _amount(band, gain, glow_only):
-    """Rule 7: the lift at which the picture gives FELT, found on a quarter-size picture (three tries)."""
+    """Rule 9: the lift at which the picture gives FELT, found on a quarter-size picture (three tries)."""
     l0 = 1.0
     f0 = _render(band, gain, l0, glow_only, 4)[1]
     if abs(f0 / FELT - 1) < 0.03:
@@ -668,6 +711,107 @@ def _amount(band, gain, glow_only):
     return l1
 
 
+def _masses(cover, amount):
+    """Rule 8: the cover's colour masses as light, each in its place. -> picture with felt brightness `amount`."""
+    n = 48
+    px = _data(cover.resize((n, n), Image.BOX))
+    wt = []
+    for c in px:
+        mx = max(c)
+        wt.append(0.04 + ((mx - min(c)) / mx) ** 1.5 * (mx / 255.0) if mx else 0.04)
+    i0 = max(range(len(px)), key=lambda i: wt[i])
+    cen = [px[i0]]  # seeds: the most vivid, then the farthest
+    dmin = [(c[0] - cen[0][0]) ** 2 + (c[1] - cen[0][1]) ** 2 + (c[2] - cen[0][2]) ** 2 for c in px]
+    while len(cen) < MASS_K:
+        q = px[max(range(len(px)), key=lambda i: dmin[i] * (0.3 + wt[i]))]
+        cen.append(q)
+        for j, c in enumerate(px):
+            d = (c[0] - q[0]) ** 2 + (c[1] - q[1]) ** 2 + (c[2] - q[2]) ** 2
+            if d < dmin[j]:
+                dmin[j] = d
+    lab = [0] * len(px)
+    for _ in range(6):
+        acc = [[0.0, 0.0, 0.0, 0.0] for _ in cen]
+        for j, c in enumerate(px):
+            b = 0
+            bd = 1e18
+            for k, q in enumerate(cen):
+                d = (c[0] - q[0]) ** 2 + (c[1] - q[1]) ** 2 + (c[2] - q[2]) ** 2
+                if d < bd:
+                    bd = d
+                    b = k
+            lab[j] = b
+            a = acc[b]
+            w = wt[j]
+            a[0] += c[0] * w
+            a[1] += c[1] * w
+            a[2] += c[2] * w
+            a[3] += w
+        cen = [(a[0] / a[3], a[1] / a[3], a[2] / a[3]) if a[3] else q for a, q in zip(acc, cen)]
+    gw, gh = MASS_GRID
+    cells = []
+    for gy in range(gh):
+        for gx in range(gw):
+            vote = [0.0] * len(cen)
+            for y in range(gy * n // gh, (gy + 1) * n // gh):
+                for x in range(gx * n // gw, (gx + 1) * n // gw):
+                    vote[lab[y * n + x]] += wt[y * n + x]
+            c = cen[max(range(len(cen)), key=lambda i: vote[i])]
+            lin = [S2L[int(clamp(v, 0, 255))] for v in c]
+            mx = max(max(lin), 1e-4)
+            sat = 1 - min(lin) / mx
+            pure = [
+                (v / mx) ** (1.0 + 0.5 * min(1.0, sat * 2.5)) for v in lin
+            ]  # deeper when it has a colour; a neutral stays neutral
+            lv = 0.10 + 0.90 * mx**0.5  # a dark mass gives less light, never none
+            cells.append(
+                tuple(int(round(l2s(v * lv * 0.5 / max(lum(pure), 0.25)) * 255)) for v in pure)
+            )
+    f = Image.new("RGB", (gw, gh))
+    f.putdata(cells)
+    f = f.resize((W // 2, H // 2), Image.BICUBIC).filter(ImageFilter.GaussianBlur(MASS_BLUR / 2.0))
+    fp = f.load()
+    out = Image.new("RGB", (W // 2, H // 2))
+    op = out.load()
+    total = 0.0
+    buf = []
+    bx, by, bw, bh = MASS_BOX
+    tanh = math.tanh
+    for x, y, e, i, fo, soft, t, cap in _geo(2):
+        a = fp[
+            int(clamp((x * 2 + 1 - bx) / float(bw), 0, 0.999) * (W // 2)),
+            int(clamp((y * 2 + 1 - by) / float(bh), 0, 0.999) * (H // 2)),
+        ]
+        buf.append((x, y, S2L[a[0]] * e, S2L[a[1]] * e, S2L[a[2]] * e, cap))
+        total += lum(buf[-1][2:5]) + 0.25 * (max(buf[-1][2:5]) - min(buf[-1][2:5]))
+    k = amount / max(total * 4, 1.0)
+    for x, y, r, g, b, cap in buf:
+        c = [r * k, g * k, b * k]
+        Y = lum(c)
+        if Y > 1e-9:
+            q = min(P95_MAX * tanh(Y / P95_MAX), cap * tanh(Y / cap) if cap < 1 else 1.0) / Y
+            c = [c[0] * q, c[1] * q, c[2] * q]
+        op[x, y] = (
+            int(round(l2s(c[0]) * 255)),
+            int(round(l2s(c[1]) * 255)),
+            int(round(l2s(c[2]) * 255)),
+        )
+    out = out.resize((W, H), Image.BICUBIC)
+    return _trim(out, felt(out), amount)
+
+
+def _tile(cover):
+    """Rule 7: the whole cover, small. Square, without an edge."""
+    t = cover.resize((TILE, TILE), Image.LANCZOS)
+    ys = sorted(lum((S2L[r], S2L[g], S2L[b])) for r, g, b in _data(t))
+    k = min(
+        1.0, TILE_MEAN / max(sum(ys) / len(ys), 1e-3), TILE_P98 / max(ys[int(len(ys) * 0.98)], 1e-3)
+    )
+    if k < 0.99:
+        t = t.point([int(round(l2s(S2L[i] * k) * 255)) for i in range(256)] * 3)
+    return t
+
+
 def make_light(cover, face=None):
     """cover: PIL image. face: (x0, y0, x1, y1), forehead to chin, as fractions of the cover, or None."""
     cover = cover.convert("RGB")
@@ -676,20 +820,24 @@ def make_light(cover, face=None):
             (466, 466), Image.LANCZOS
         )  # one size in, so every measure means the same
     kind, why, bw, top, px0 = choose(cover, face)
+    tile = _tile(cover)
+    if kind == "tile":
+        light = _masses(cover, HALO_FELT)
+        return Light(light, _masses(cover, FELT), tile, kind, why, (bw, top, px0), felt(light))
     band = _band(cover, bw, top, px0)
     gain = _exposure(band)
     half, _ = _render(band, gain, _amount(band, gain, True), True, 2)
     glow = half.resize((W, H), Image.BILINEAR)
     glow = _trim(glow, felt(glow))
     if kind == "glow":
-        return Light(glow, glow, kind, why, (bw, top, px0), FELT)
+        return Light(glow, glow, tile, kind, why, (bw, top, px0), FELT)
     light, f = _render(band, gain, _amount(band, gain, False), False, 1)
-    return Light(_trim(light, f), glow, kind, why, (bw, top, px0), FELT)
+    return Light(_trim(light, f), glow, tile, kind, why, (bw, top, px0), FELT)
 
 
-def _trim(im, f):
-    """The last few per cent to FELT, exactly: one table over the finished picture (linear light times FELT / f)."""
-    k = clamp(FELT / max(f, 1.0), 0.6, 1.25)
+def _trim(im, f, to=None):
+    """The last few per cent to FELT (or `to`), exactly: one table over the finished picture (linear light times FELT / f)."""
+    k = clamp((to or FELT) / max(f, 1.0), 0.6, 1.25)
     return (
         im
         if abs(k - 1) < 0.005
@@ -698,7 +846,7 @@ def _trim(im, f):
 
 
 def felt(im):
-    """The felt brightness of a finished picture (the measure of rule 7)."""
+    """The felt brightness of a finished picture (the measure of rule 9)."""
     s = 0.0
     for r, g, b in _data(im):
         if r or g or b:

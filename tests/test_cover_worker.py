@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 import synthetic_covers
-from PIL import Image, ImageChops
+from PIL import Image, ImageChops, ImageStat
 
 from app import cover_light, cover_worker
 from app.cover_worker import MAX_BYTES, BadBundle, held_down, luminances, make_bundle, read_bundle
@@ -30,20 +30,23 @@ def png(image):
     return output.getvalue()
 
 
-def drawing(size=(466, 232), mode="RGB"):
+def drawing(size=(466, 232), mode="RGB", tile=None, kind="figure"):
     """The smallest thing that can stand in for the generator."""
     picture = Image.new(mode, size)
-    return lambda cover, face=None: SimpleNamespace(light=picture, glow=picture, kind="new", reason=str(face))
+    square = Image.new("RGB", (tile or cover_light.TILE,) * 2)
+    return lambda cover, face=None: SimpleNamespace(
+        light=picture, glow=picture, tile=square, kind=kind, reason=str(face)
+    )
 
 
 def test_another_drawing_needs_only_the_agreed_result(monkeypatch):
     monkeypatch.setattr(cover_light, "make_light", drawing())
     header, files = read_bundle(make_bundle(png(synthetic_covers.black()), (0.1, 0.2, 0.3, 0.4)))
-    assert (header["kind"], header["reason"], header["face"]) == ("new", "(0.1, 0.2, 0.3, 0.4)", True)
-    assert set(files) == {"cover", "held", "light", "glow"}
+    assert (header["kind"], header["reason"], header["face"]) == ("band", "(0.1, 0.2, 0.3, 0.4)", True)
+    assert set(files) == {"cover", "held", "light", "glow", "tile"}
 
 
-@pytest.mark.parametrize("wrong", [{"size": (466, 466)}, {"mode": "L"}])
+@pytest.mark.parametrize("wrong", [{"size": (466, 466)}, {"mode": "L"}, {"tile": 100}])
 def test_a_drawing_of_the_wrong_shape_is_refused(monkeypatch, wrong):
     monkeypatch.setattr(cover_light, "make_light", drawing(**wrong))
     with pytest.raises(ValueError, match="The drawing gave"):
@@ -63,6 +66,27 @@ def test_a_song_stays_under_the_size_limit(bundles):
             with Image.open(io.BytesIO(files[entry["name"]])) as image:
                 assert (image.format, image.size) == ("JPEG", (entry["width"], entry["height"]))
                 assert "progression" not in image.info
+
+
+@pytest.mark.parametrize(
+    "drawn, sent", [("tile", "tile"), ("glow", "glow"), ("round", "band"), ("field", "band"), ("face", "band")]
+)
+def test_the_device_gets_three_kinds_and_always_a_tile(monkeypatch, drawn, sent):
+    monkeypatch.setattr(cover_light, "make_light", drawing(kind=drawn))
+    header, files = read_bundle(make_bundle(png(synthetic_covers.white())))
+    assert header["kind"] == sent
+    assert Image.open(io.BytesIO(files["tile"])).size == (120, 120)
+
+
+def test_the_tile_keeps_its_brightness_limits_and_its_detail(bundles, lights):
+    for name in ("white", "portrait", "landscape", "collage"):
+        _, files = read_bundle(bundles[name])
+        decoded = Image.open(io.BytesIO(files["tile"]))
+        values = sorted(luminances(decoded))
+        assert sum(values) / len(values) <= cover_light.TILE_MEAN + 0.01
+        assert values[int(len(values) * 0.98)] <= cover_light.TILE_P98 + 0.02
+        difference = ImageChops.difference(decoded, lights[name].tile)
+        assert max(ImageStat.Stat(difference).mean) < 3, name
 
 
 def test_encoding_adds_no_bands_and_no_stray_light(bundles, lights):
