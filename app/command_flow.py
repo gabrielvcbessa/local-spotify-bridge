@@ -188,7 +188,10 @@ async def start_last(client: SpotifyClient, command: dict[str, Any]) -> dict[str
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code >= 500 or exc.response.status_code == 429 or blames_device(exc.response):
                 raise
-            # The song is no longer in the playlist, or the session cannot go on.
+            # The song is no longer in the playlist, the session cannot go on, or somebody was faster.
+            readable, state = await read_player(client)
+            if not readable or (state is not None and state.is_playing):
+                raise CommandRefused("play_last: music already plays", NOT_ALLOWED) from exc
     first = {"context_uri": uri, "offset": {"position": 0}, "position_ms": 0}
     await start_source(client, source, first, command_type="play_last", before=state)
     return source

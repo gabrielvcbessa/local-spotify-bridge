@@ -104,6 +104,15 @@ async def test_a_place_that_is_gone_starts_from_the_beginning(start):
     assert len(plays(client)) == 2
 
 
+async def test_music_that_started_meanwhile_is_not_replaced(start):
+    client, _ = start(paused("office"), refusals=[refusal(403, "Restriction violated")])
+    client.player = [paused("office"), playing("phone", "spotify:playlist:x")]
+    with pytest.raises(Exception) as caught:
+        await press()
+    assert plays(client) == [("play", {}, "office")]
+    assert error_code_for_exception(caught.value) == "not_allowed"
+
+
 async def test_a_sleeping_speaker_is_woken_and_goes_on(start):
     client, _ = start(paused("office"), refusals=[refusal(404)])
     assert (await press())["ok"] is True

@@ -90,6 +90,8 @@ class RecentPlaylists:
                 self._day(entry["at"])
             room = content.get("room")
             room = {"id": room.get("id"), "name": room.get("name")} if room else None
+            if room and not all(value is None or isinstance(value, str) for value in room.values()):
+                raise TypeError
             self.played, self.room, self.top = played[:LIMIT], room, [str(uri) for uri in content.get("top") or []]
         except FileNotFoundError:
             pass

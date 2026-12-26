@@ -169,7 +169,7 @@ async def test_everything_outlives_a_restart(library, knob, recent, tmp_path):
     assert [path.name for path in tmp_path.iterdir()] == ["recent-playlists.json"]
 
 
-@pytest.mark.parametrize("content", ["", "[]", "{}", '{"played": [{"uri": "x"}]}', '{"played": [{"uri": "x", "at": 1e99}]}', '{"played": [], "room": "x"}', "\xff"])
+@pytest.mark.parametrize("content", ["", "[]", "{}", '{"played": [{"uri": "x"}]}', '{"played": [{"uri": "x", "at": 1e99}]}', '{"played": [], "room": "x"}', '{"played": [], "room": {"id": ["x"], "name": {}}}', "\xff"])
 def test_a_damaged_file_is_like_none(recent, tmp_path, content):
     (tmp_path / "recent-playlists.json").write_text(content, encoding="latin-1")
     store = recent()
