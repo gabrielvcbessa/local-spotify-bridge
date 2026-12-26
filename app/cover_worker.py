@@ -100,7 +100,7 @@ def _check(image: Image.Image, size: tuple[int, int]) -> None:
 
 
 def draw(raw: bytes, face: tuple[float, float, float, float] | None = None) -> Iterator[Picture | dict]:
-    """Each picture as soon as it is done, and at the end what is known about the cover.
+    """Each picture as soon as it is done, and once, as soon as it is known, the kind of the cover.
 
     `full` comes first: it is quick, and a device that shows it needs nothing else for a new song.
     """
@@ -108,7 +108,7 @@ def draw(raw: bytes, face: tuple[float, float, float, float] | None = None) -> I
         cover = center_crop_square(image.convert("RGB"))
     if cover.size != (SIZE, SIZE):
         cover = cover.resize((SIZE, SIZE), Image.Resampling.LANCZOS)
-    about = {}
+    about: dict[str, Any] = {}
 
     def full() -> dict[str, tuple[Image.Image, tuple]]:
         light = cover_full.make_small(cover)
@@ -132,7 +132,11 @@ def draw(raw: bytes, face: tuple[float, float, float, float] | None = None) -> I
         lambda: {"held": (held_down(cover), COVER_STEPS)},
     ]
     for make in steps:
-        for name, (image, qualities) in make().items():
+        unknown = not about
+        images = make()
+        if unknown and about:
+            yield about | {"face": face is not None}
+        for name, (image, qualities) in images.items():
             payload = encode(image, qualities, MAX_BYTES[name])
             yield (
                 {
@@ -144,7 +148,6 @@ def draw(raw: bytes, face: tuple[float, float, float, float] | None = None) -> I
                 },
                 payload,
             )
-    yield about | {"face": face is not None}
 
 
 def pack_bundle(about: dict[str, Any], pictures: dict[str, Picture]) -> bytes:
@@ -207,7 +210,8 @@ def serve(requests: BinaryIO, answers: BinaryIO) -> None:
     """One cover after another, until `requests` ends.
 
     A request is a JSON line with `bytes`, and then the image. The answer is a JSON line for each
-    picture, each followed by its file, and at the end a line with `about` or `error`, and `peak_mb`.
+    picture, each followed by its file, a line with `about` as soon as the kind is known, and at the end a line
+    with `peak_mb`, which also has `error` when the cover cannot be drawn.
     """
 
     def say(line: dict[str, Any], payload: bytes = b"") -> None:
@@ -222,9 +226,10 @@ def serve(requests: BinaryIO, answers: BinaryIO) -> None:
         try:
             for item in draw(raw):
                 if isinstance(item, dict):
-                    say({"about": item, "peak_mb": peak_megabytes()})
+                    say({"about": item})
                 else:
                     say(*item)
+            say({"peak_mb": peak_megabytes()})
         except Exception as exc:  # This cover cannot be drawn. The next one can.
             say({"error": f"{type(exc).__name__}: {exc}"[:300], "peak_mb": peak_megabytes()})
 

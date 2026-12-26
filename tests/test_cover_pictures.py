@@ -1,11 +1,14 @@
 import asyncio
 import io
+import json
 import os
+import socket
 import threading
 from pathlib import Path
 
 import pytest
 import synthetic_covers
+import uvicorn
 from fastapi.testclient import TestClient
 
 from app import cover_pictures as module
@@ -36,7 +39,7 @@ class Bench:
 
     def __init__(self, folder, *, worker=None, fetch_error=None, **settings):
         self.fetched, self.made, self.now = [], 0, 0.0
-        self.slow = None
+        self.slow = self.slower = None
         self.fetch_error, self.worker = fetch_error, worker
         self.settings = Settings(DATA_PATH=str(folder / "state.json"), _env_file=None, **settings)
         self.restart()
@@ -64,8 +67,12 @@ class Bench:
         await asyncio.sleep(0.01)
         if self.slow:  # `full` is done, and the others only when the test says so.
             header, files = read_bundle(BUNDLE)
-            show(next(entry for entry in header["pictures"] if entry["name"] == "full"), files["full"])
+            entries = {entry["name"]: entry for entry in header["pictures"]}
+            show(entries["full"], files["full"], None)
             await self.slow.wait()
+            if self.slower:  # Then the kind and `light`.
+                show(entries["light"], files["light"], header["kind"])
+                await self.slower.wait()
         return await self.worker(raw, timeout) if self.worker else BUNDLE
 
 
@@ -198,9 +205,9 @@ async def test_a_picture_is_handed_out_before_the_others_are_done(bench):
     bench.pictures.set_ready_handler(ready)
     description = asyncio.create_task(bench.pictures.get(ONE))
     early, tile = (asyncio.create_task(bench.pictures.picture(ONE, name)) for name in ("full", "tile"))
-    entry, payload = await asyncio.wait_for(early, 2)
-    assert payload == read_bundle(BUNDLE)[1]["full"]
-    assert await asyncio.wait_for(bench.pictures.picture(ONE, "full"), 2) == (entry, payload)
+    (entry, payload), kind = await asyncio.wait_for(early, 2)
+    assert (payload, kind) == (read_bundle(BUNDLE)[1]["full"], None)
+    assert await asyncio.wait_for(bench.pictures.picture(ONE, "full"), 2) == ((entry, payload), None)
 
     # Nobody is told that the song is ready, and who needs all of it still waits.
     assert (bench.pictures.state_of(ONE), told) == ("preparing", [])
@@ -209,7 +216,8 @@ async def test_a_picture_is_handed_out_before_the_others_are_done(bench):
 
     bench.slow.set()
     assert (await description).picture("full") == (entry, payload)
-    assert (await tile)[1] == (await description).files["tile"]
+    header = (await description).header
+    assert await tile == ((await description).picture("tile"), header["kind"])
     assert (bench.pictures.state_of(ONE), told, bench.made) == ("ready", [ONE], 1)
     assert (bench.pictures._parts, bench.pictures._next_part) == ({}, {})
 
@@ -458,6 +466,58 @@ async def test_stop_ends_the_work(bench):
 
 
 # -- Endpoints
+
+
+@pytest.fixture
+async def connection(bench, monkeypatch):
+    """One connection to the real server, as the knob has it."""
+    monkeypatch.setattr(runtime, "cover_pictures", bench.pictures)
+    listener = socket.create_server(("127.0.0.1", 0))
+    server = uvicorn.Server(uvicorn.Config(main.app, lifespan="off", log_level="warning"))
+    serving = asyncio.create_task(server.serve([listener]))
+    await until(lambda: server.started)
+    reader, writer = await asyncio.open_connection(*listener.getsockname())
+
+    async def ask(path, **headers):
+        lines = [f"GET {path} HTTP/1.1", "Host: bridge", *(f"{name.replace('_', '-')}: {value}" for name, value in headers.items())]
+        writer.write("\r\n".join([*lines, "", ""]).encode())
+        async with asyncio.timeout(3):
+            status, *found = (await reader.readuntil(b"\r\n\r\n")).decode().strip().split("\r\n")
+            answer = {name.lower(): value for name, value in (line.split(": ", 1) for line in found)}
+            code = int(status.split()[1])
+            body = await reader.readexactly(int(answer["content-length"])) if code != 304 else b""
+        assert answer.get("connection") != "close"
+        return code, answer, body
+
+    yield ask
+    writer.close()
+    server.should_exit = True
+    await serving
+
+
+async def test_one_connection_serves_early_pictures_with_the_kind_as_soon_as_it_is_known(bench, connection):
+    bench.slow, bench.slower = asyncio.Event(), asyncio.Event()
+    header, files = read_bundle(BUNDLE)
+    full, light, tile = (f"/v1/knob/pictures/{ONE}/{name}.jpg" for name in ("full", "light", "tile"))
+
+    code, answer, body = await connection(full)
+    assert (code, body, "x-picture-kind" in answer) == (200, files["full"], False)
+    bench.slow.set()
+    for path, name in ((light, "light"), (full, "full")):  # Now `full` has it as well.
+        code, answer, body = await connection(path)
+        assert (code, body, answer["x-picture-kind"]) == (200, files[name], header["kind"])
+    assert bench.pictures.state_of(ONE) == "preparing"
+    bench.slower.set()
+    code, answer, body = await connection(tile)
+    assert (code, body, answer["x-picture-kind"]) == (200, files["tile"], header["kind"])
+
+    code, answer, _ = await connection(tile, If_None_Match=answer["etag"])
+    assert (code, answer["x-picture-kind"]) == (304, header["kind"])
+    assert (await connection(f"/v1/knob/pictures/{ONE}/other.jpg"))[0] == 404
+    code, _, body = await connection(f"/v1/knob/pictures/{ONE}.json")
+    assert (code, json.loads(body)["kind"]) == (200, header["kind"])
+
+
 
 
 @pytest.fixture

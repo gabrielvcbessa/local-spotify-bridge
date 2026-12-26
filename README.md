@@ -617,6 +617,12 @@ second for one cover, more on a slow server. A request for pictures that do not 
 JSON for all of them, a JPEG only for itself. `full` is drawn first and is done after a sixth of the time. A device
 that shows it can therefore ask for `/v1/knob/pictures/<image_id>/full.jpg`, without `v`, as soon as a song
 appears, and for the JSON after that. The `state` in `scene` is `ready` only when all six are there.
+
+Every JPEG has the `kind` of the cover, as in the JSON, in the header `X-Picture-Kind`. The header is missing while
+the kind is not known: `full` and `cover` are drawn before it, so their first answer for a new cover may be without
+it. The JSON always has it. Every JPEG has a `Content-Length`, and the connection stays open for the next request,
+until nothing was asked for 5 seconds.
+
 The current song goes before all others: a neighbour that is being drawn is given up for it, and made again later.
 Status 502 or 503 comes with `Retry-After`; a failure is not tried
 again for a minute. While the song is current, next or previous the bridge then tries again by itself, with

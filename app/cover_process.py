@@ -26,7 +26,8 @@ MAX_MEGABYTES = 256
 # No picture is near this. A longer one means that the process answers nonsense.
 MAX_PICTURE_BYTES = 1_000_000
 
-Show = Callable[[dict[str, Any], bytes], None]
+# The description of a picture, its file, and the kind of the cover when that is known already.
+Show = Callable[[dict[str, Any], bytes, str | None], None]
 
 
 class PicturesUnavailable(RuntimeError):
@@ -167,18 +168,21 @@ class CoverProcess:
         requests, answers = worker.process.stdin, worker.process.stdout
         requests.write(json.dumps({"bytes": len(raw)}).encode() + b"\n" + raw)
         await requests.drain()
-        pictures = {}
+        pictures, about = {}, {}
         while True:
             line = json.loads(await answers.readline() or "null")
             if not isinstance(line, dict):
                 raise ValueError("no answer")
             if "peak_mb" in line:
-                return line if "error" in line else line | {"bundle": pack_bundle(line["about"], pictures)}
+                return line if "error" in line else line | {"bundle": pack_bundle(about, pictures)}
+            if "about" in line:
+                about = line["about"]
+                continue
             if line["name"] not in MAX_BYTES or not 0 < line["bytes"] <= MAX_PICTURE_BYTES:
                 raise ValueError("not a picture")
             payload = await answers.readexactly(line["bytes"])
             pictures[line["name"]] = (line, payload)
-            show(line, payload)
+            show(line, payload, about.get("kind"))
 
     def _wait_for_covers(self) -> None:
         self._stop_waiting()

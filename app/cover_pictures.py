@@ -11,7 +11,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -66,6 +66,14 @@ class SongPictures:
 
     def version(self, name: str) -> str:
         return self.picture(name)[0]["version"]
+
+
+@dataclass
+class Parts:
+    """What is known of a cover while it is drawn."""
+
+    kind: str | None = None
+    pictures: dict[str, Picture] = field(default_factory=dict)
 
 
 def picture_path(image_id: str, name: str) -> str:
@@ -126,7 +134,7 @@ class CoverPictures:
         self._work: asyncio.Task[tuple[SongPictures, bytes]] | None = None
         self._current: str | None = None
         # The pictures of covers in work that are done already, and a future that ends with the next one.
-        self._parts: dict[str, dict[str, Picture]] = {}
+        self._parts: dict[str, Parts] = {}
         self._next_part: dict[str, asyncio.Future[None]] = {}
         self._ready_handler: Callable[[str], Awaitable[None]] | None = None
         self.last_seconds: float | None = None
@@ -219,23 +227,26 @@ class CoverPictures:
         self._ahead_only.discard(image_id)
         return task
 
-    async def picture(self, image_id: str, name: str) -> Picture:
-        """One picture and its description, as soon as it is done. The others may still be missing."""
+    async def picture(self, image_id: str, name: str) -> tuple[Picture, str | None]:
+        """One picture as soon as it is done, and the kind of the cover, or None when that is not known yet."""
         found = self._find_or_start(image_id)
         if isinstance(found, SongPictures):
-            return found.picture(name)
+            return found.picture(name), found.header["kind"]
         while not found.done():
-            part = self._parts.get(image_id, {}).get(name)
-            if part is not None:
-                return part
+            parts = self._parts.get(image_id)
+            if parts is not None and name in parts.pictures:
+                return parts.pictures[name], parts.kind
             news = self._next_part.get(image_id)
             if news is None:  # _finished removes it.
                 news = self._next_part[image_id] = asyncio.get_running_loop().create_future()
             await asyncio.wait({found, news}, return_when=asyncio.FIRST_COMPLETED)
-        return found.result().picture(name)
+        song = found.result()
+        return song.picture(name), song.header["kind"]
 
-    def _show_part(self, image_id: str, entry: dict[str, Any], payload: bytes) -> None:
-        self._parts.setdefault(image_id, {})[entry["name"]] = (entry, payload)
+    def _show_part(self, image_id: str, entry: dict[str, Any], payload: bytes, kind: str | None) -> None:
+        parts = self._parts.setdefault(image_id, Parts())
+        parts.pictures[entry["name"]] = (entry, payload)
+        parts.kind = kind or parts.kind
         news = self._next_part.pop(image_id, None)
         if news is not None:
             news.set_result(None)
@@ -353,7 +364,7 @@ class CoverPictures:
         data = await self._worker.draw(
             raw,
             self._settings.cover_pictures_timeout_seconds,
-            lambda entry, payload: self._show_part(image_id, entry, payload),
+            lambda *part: self._show_part(image_id, *part),
         )
         self.last_seconds = round(self._clock() - started, 2)
         try:

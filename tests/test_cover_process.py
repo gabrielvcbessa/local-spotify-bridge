@@ -230,10 +230,20 @@ def test_the_pictures_come_one_by_one_and_full_is_the_first():
     answers = io.BytesIO()
     serve(io.BytesIO(json.dumps({"bytes": len(BLACK)}).encode() + b"\n" + BLACK), answers)
     answers.seek(0)
-    _, files = read_bundle(make_bundle(BLACK))
+    header, files = read_bundle(make_bundle(BLACK))
     names = []
     while "peak_mb" not in (line := json.loads(answers.readline())):
+        if "about" in line:
+            names.append(line["about"]["kind"])
+            continue
         names.append(line["name"])
         assert answers.read(line["bytes"]) == files[line["name"]]
-    assert names == ["full", "cover", "light", "glow", "tile", "held"]
-    assert set(names) == set(MAX_BYTES)
+    assert names == ["full", "cover", header["kind"], "light", "glow", "tile", "held"]
+    assert set(names) == {header["kind"], *MAX_BYTES}
+
+
+async def test_the_kind_comes_with_every_picture_after_it_is_known(process):
+    kinds = {}
+    data = await draw(process, DISC, show=lambda entry, _, kind: kinds.update({entry["name"]: kind}))
+    kind = read_bundle(data)[0]["kind"]
+    assert kinds == {"full": None, "cover": None} | dict.fromkeys(("light", "glow", "tile", "held"), kind)

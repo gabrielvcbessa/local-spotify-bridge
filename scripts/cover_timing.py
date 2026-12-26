@@ -50,7 +50,7 @@ async def warm_process(covers: list[bytes]) -> None:
         for raw in covers:
             started = time.perf_counter()
             await process.draw(
-                raw, 120, lambda entry, _: times.setdefault(entry["name"], []).append(time.perf_counter() - started)
+                raw, 120, lambda entry, *_: times.setdefault(entry["name"], []).append(time.perf_counter() - started)
             )
         for name, seconds in times.items():
             show(f"warm process, until {name}", seconds)

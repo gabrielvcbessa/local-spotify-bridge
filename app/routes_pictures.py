@@ -49,10 +49,12 @@ async def song_picture(image_id: str, name: str, request: Request, v: str = "") 
     if name not in MAX_BYTES:
         raise HTTPException(status_code=404, detail="There is no such picture.")
     with failures_as_answers():
-        entry, payload = await runtime.cover_pictures.picture(image_id, name)
+        (entry, payload), kind = await runtime.cover_pictures.picture(image_id, name)
     version = entry["version"]
     # The version is part of the address, so this address can never mean another picture.
     headers = {"ETag": f'"{version}"', "Cache-Control": FOREVER if v == version else ASK_AGAIN}
+    if kind is not None:
+        headers["X-Picture-Kind"] = kind
     if is_known(request, headers["ETag"]):
         return Response(status_code=304, headers=headers)
     return Response(content=payload, media_type="image/jpeg", headers=headers)
