@@ -576,7 +576,7 @@ The knob should compare `knob_art_version`; if unchanged, it can skip fetching a
 
 ## Song Pictures
 
-Five JPEG files for each cover, for a round 466 x 466 display. The numbers are from 40 ordinary album covers:
+Six JPEG files for each cover, for a round 466 x 466 display. The numbers are from 40 ordinary album covers:
 
 | Name | Size | What | Typical | Limit |
 | --- | --- | --- | --- | --- |
@@ -585,8 +585,9 @@ Five JPEG files for each cover, for a round 466 x 466 display. The numbers are f
 | `light` | 466 x 232 | the light behind the words, black outside; the last row is the last row of the glass | 18 kB | 35 kB |
 | `glow` | 466 x 232 | the same light without a picture in it | 12 kB | 14 kB |
 | `tile` | 120 x 120 | the whole cover, small; mean luminance at most 0.30, 98th percentile at most 0.75 | 13 kB | 20 kB |
+| `full` | 233 x 233 | the light over the whole glass, at half its size | 9 kB | 14 kB |
 
-All five are 152 kB on average and stay under 200 kB. `held` is only for bedrooms.
+All six are 161 kB on average and stay under 200 kB. `held` is only for bedrooms.
 
 The `kind` tells how to show the song:
 
@@ -597,6 +598,10 @@ The `kind` tells how to show the song:
 
 Every cover has a `tile`, so the device may choose it for the other kinds too. It then belongs on `glow`,
 because `light` already has a picture in it. The tile is square and has no edge; the device rounds its corners.
+
+`full` is another way to show any kind, instead of `light`, `glow` and `tile`. The device enlarges it to
+466 x 466 bilinearly and adds the edge of the glass, which is the same for every cover. Text in the middle keeps
+a contrast of more than 7:1 on it.
 
 ```text
 GET /v1/knob/pictures/<image_id>.json
@@ -613,7 +618,7 @@ The current song goes before all others. Status 502 or 503 comes with `Retry-Aft
 again for a minute. While the song is current, next or previous the bridge then tries again by itself, with
 growing pauses, and `scene` tells when it worked.
 
-The JPEGs are baseline. `light` and `glow` have full colour resolution, and are at most 2 of 255 away from the
+The JPEGs are baseline. `light`, `glow` and `full` have full colour resolution, and are at most 2 of 255 away from the
 drawing in the mean of 8 x 8 pixels, so a 4 x 4 ordered dither to RGB565 shows no bands. Next to the edge of
 the light a few black pixels can decode to values up to 4.
 
@@ -623,7 +628,8 @@ One process with low priority does the drawing, one cover at a time; it is stopp
 
 The drawing is in `app/cover_light.py` alone. To replace it, keep `make_light(cover, face=None)`, `TILE` and
 `RECIPE_VERSION`; a new version makes every picture again. The constant `TILE` is the side of the tile and part
-of that version. The device takes the size from the JSON.
+of that version. The device takes the size from the JSON. `app/cover_full.py` draws `full`, and is replaced in
+the same way with `make_small(cover)` and its own `RECIPE_VERSION`.
 
 The bridge does not look for faces. The drawing can use a face box, and works without one.
 

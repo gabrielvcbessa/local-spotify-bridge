@@ -2,7 +2,7 @@
 
     python scripts/cover_sheet.py path/to/covers sheet.png
 
-Each row shows the cover, the held-down cover, the light, the glow and the tile, exactly as the knob decodes them,
+Each row shows the cover, the held-down cover, the light, the glow, the tile and the light for the whole glass, exactly as the knob decodes them,
 with the rule that was used and the sizes. Nothing leaves this computer. Do not commit real covers.
 """
 
@@ -21,7 +21,7 @@ from app.cover_worker import make_bundle, read_bundle  # noqa: E402
 
 SUFFIXES = {".jpg", ".jpeg", ".png", ".webp"}
 SIDE, GAP, TEXT = 233, 12, 34
-WIDTHS = {"cover": SIDE, "held": SIDE, "light": 466, "glow": 466, "tile": cover_light.TILE}
+WIDTHS = {"cover": SIDE, "held": SIDE, "light": 466, "glow": 466, "tile": cover_light.TILE, "full": SIDE}
 
 
 def draw_row(path: Path) -> tuple[Image.Image, str]:

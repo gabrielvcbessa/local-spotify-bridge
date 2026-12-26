@@ -306,6 +306,17 @@ async def test_the_disk_cache_is_bounded_and_forgets_other_recipes(tmp_path):
     assert {path.name for path in folder.iterdir()} == {f"{name}.{RECIPE_VERSION}.bundle" for name in (TWO, THREE)}
 
 
+async def test_covers_of_the_recipe_before_get_the_new_picture_by_themselves(bench, tmp_path):
+    folder = tmp_path / "cover-pictures"
+    folder.mkdir()
+    old = folder / f"{ONE}.9.120-2.bundle"
+    old.write_bytes(BUNDLE)
+    assert bench.pictures.state_of(ONE) == "preparing"
+    bench.pictures.prepare(song(ONE))
+    assert "full" in (await bench.pictures.get(ONE)).description()["pictures"]
+    assert (bench.made, bench.pictures.state_of(ONE), old.exists()) == (1, "ready", False)
+
+
 async def test_a_damaged_file_is_made_again(bench, tmp_path):
     await bench.pictures.get(ONE)
     next((tmp_path / "cover-pictures").iterdir()).write_bytes(BUNDLE[:-5])
@@ -339,10 +350,10 @@ def client(bench, monkeypatch):
 def test_the_description_leads_to_every_picture(client):
     answer = client.get(f"/v1/knob/pictures/{ONE}.json")
     body = answer.json()
-    assert len(answer.content) < 1200
+    assert len(answer.content) < 1400
     assert (body["image_id"], body["kind"], body["recipe"], body["face"]) == (ONE, read_bundle(BUNDLE)[0]["kind"], RECIPE_VERSION, False)
     sizes = {name: (item["width"], item["height"]) for name, item in body["pictures"].items()}
-    assert sizes == {"cover": (466, 466), "held": (466, 466), "light": (466, 232), "glow": (466, 232), "tile": (TILE, TILE)}
+    assert sizes == {"cover": (466, 466), "held": (466, 466), "light": (466, 232), "glow": (466, 232), "tile": (TILE, TILE), "full": (233, 233)}
     for item in body["pictures"].values():
         picture = client.get(item["path"])
         assert picture.headers["content-type"] == "image/jpeg"

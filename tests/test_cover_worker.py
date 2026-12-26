@@ -7,7 +7,7 @@ import pytest
 import synthetic_covers
 from PIL import Image, ImageChops, ImageStat
 
-from app import cover_light, cover_worker
+from app import cover_full, cover_light, cover_worker
 from app.cover_worker import MAX_BYTES, BadBundle, held_down, luminances, make_bundle, read_bundle
 
 
@@ -43,7 +43,7 @@ def test_another_drawing_needs_only_the_agreed_result(monkeypatch):
     monkeypatch.setattr(cover_light, "make_light", drawing())
     header, files = read_bundle(make_bundle(png(synthetic_covers.black()), (0.1, 0.2, 0.3, 0.4)))
     assert (header["kind"], header["reason"], header["face"]) == ("band", "(0.1, 0.2, 0.3, 0.4)", True)
-    assert set(files) == {"cover", "held", "light", "glow", "tile"}
+    assert set(files) == {"cover", "held", "light", "glow", "tile", "full"}
 
 
 @pytest.mark.parametrize("wrong", [{"size": (466, 466)}, {"mode": "L"}, {"tile": 100}])
@@ -53,8 +53,8 @@ def test_a_drawing_of_the_wrong_shape_is_refused(monkeypatch, wrong):
         make_bundle(png(synthetic_covers.black()))
 
 
-def test_the_recipe_version_comes_from_the_drawing():
-    assert cover_worker.RECIPE_VERSION.startswith(f"{cover_light.RECIPE_VERSION}-")
+def test_the_recipe_version_comes_from_the_drawings():
+    assert cover_worker.RECIPE_VERSION.startswith(f"{cover_light.RECIPE_VERSION}-{cover_full.RECIPE_VERSION}-")
 
 
 def test_a_song_stays_under_the_size_limit(bundles):
@@ -93,6 +93,12 @@ def test_encoding_adds_no_bands_and_no_stray_light(bundles, lights):
     """One step of RGB565 is 4 to 8 levels. Averages of 8 x 8 pixels stay within 2, so no band can appear."""
     for name, data in bundles.items():
         _, files = read_bundle(data)
+        drawn = cover_full.make_small(synthetic_covers.ALL[name]())
+        small = [
+            image.resize((29, 29), Image.Resampling.BOX, box=(0, 0, 232, 232))
+            for image in (drawn, Image.open(io.BytesIO(files["full"])))
+        ]
+        assert max(high for _, high in ImageChops.difference(*small).getextrema()) <= 2, name
         for key in ("light", "glow"):
             wanted, decoded = getattr(lights[name], key), Image.open(io.BytesIO(files[key]))
             small = [image.resize((58, 29), Image.Resampling.BOX) for image in (wanted, decoded)]
