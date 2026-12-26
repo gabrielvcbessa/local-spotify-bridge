@@ -1,12 +1,13 @@
 """Handling of knob requests and commands, up to the confirmation by Spotify."""
 
 import asyncio
+import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 import httpx
 
-from . import background, device_targets, knob_state, library_payloads, runtime
+from . import background, device_targets, knob_state, library_payloads, runtime, scene
 from .clock import clock_payload
 from .errors import FAILED, NOT_ALLOWED, DeviceNotSafeForControl, StartOutcomeUnclear, blames_device, error_envelope
 from .models import PlaybackSnapshot
@@ -99,6 +100,7 @@ async def handle_mqtt_request(command: dict[str, Any]) -> dict[str, Any]:
     if request_type == "devices":
         payload = await device_targets.build_devices_payload(runtime.spotify, request_id=request_id, offset=offset, limit=limit, refresh=True)
         await runtime.broker.publish_mqtt_retained("devices", payload)
+        await scene.publish_scene(runtime.broker.current_state)
         page_payload = await device_targets.build_devices_page_payload(runtime.spotify, request_id=request_id, page=3, offset=offset, limit=limit)
         await runtime.broker.publish_mqtt_retained("library/page", page_payload)
         return {"published_topic": runtime.broker.mqtt_topic("devices"), "published_version": payload["version"]}
@@ -476,6 +478,14 @@ def command_state_convergence(
     return None, "no_specific_convergence_rule"
 
 
+def played_on(before: PlaybackSnapshot | None, read_at: float | None) -> PlaybackSnapshot | None:
+    """Where the old song would be by now. The last read may be older than the few seconds that decide here."""
+    if before is None or read_at is None or not before.is_playing or before.progress_ms is None:
+        return before
+    progress = before.progress_ms + int((time.monotonic() - read_at) * 1000)
+    return before.model_copy(update={"progress_ms": min(progress, before.duration_ms or progress)})
+
+
 async def refresh_until_command_converged(
     client: SpotifyClient,
     *,
@@ -486,6 +496,7 @@ async def refresh_until_command_converged(
     follow_up_delays: tuple[float, ...],
 ) -> dict[str, Any]:
     started_at = asyncio.get_running_loop().time()
+    before_at = time.monotonic()
     published_state = False
     confirmed: bool | None = None
     confirmation_reason = "state_not_refreshed"
@@ -494,15 +505,19 @@ async def refresh_until_command_converged(
         elapsed = asyncio.get_running_loop().time() - started_at
         if checkpoint > elapsed:
             await asyncio.sleep(checkpoint - elapsed)
+        # Before the refresh, because the position is its first answer and the other answers can be slow.
+        expected_before = played_on(before, before_at) if command_type == "previous" else before
         published = await knob_state.refresh_after_successful_command(client)
         published_state = published_state or published
         confirmed, confirmation_reason = command_state_convergence(
             command_type,
             command,
-            before,
+            expected_before,
             runtime.broker.current_state,
             expected_playing,
         )
+        if confirmation_reason == "track_restarted" and command_type == "previous":
+            runtime.broker.clear_back_transition_expected()
         if confirmed is True:
             break
         if confirmed is None and published:
@@ -542,6 +557,7 @@ async def handle_mqtt_command(command: dict[str, Any]) -> dict[str, Any]:
         request_id = None
     command_policy = mqtt_command_policy(command_type)
     before_state = runtime.broker.current_state.model_copy(deep=True) if runtime.broker.current_state is not None else None
+    before_at = runtime.broker.current_state_at_monotonic
     currently_playing = before_state.is_playing if before_state is not None else None
     expected_playing = expected_playing_for_command(command_type, command, currently_playing=currently_playing)
     await knob_state.publish_mqtt_status(
@@ -567,6 +583,7 @@ async def handle_mqtt_command(command: dict[str, Any]) -> dict[str, Any]:
             runtime.broker.mark_forward_transition_expected()
         elif command_type == "previous":
             await runtime.spotify.previous_track(device_id=await device_targets.verified_live_control_device_id(runtime.spotify, command.get("device_id"), command_type=command_type))
+            runtime.broker.mark_back_transition_expected()
         elif command_type == "volume_set":
             volume_percent = command.get("volume_percent")
             if not isinstance(volume_percent, int):
@@ -673,7 +690,7 @@ async def handle_mqtt_command(command: dict[str, Any]) -> dict[str, Any]:
             runtime.spotify,
             command_type=command_type,
             command=command,
-            before=before_state,
+            before=played_on(before_state, before_at) if command_type == "previous" else before_state,
             expected_playing=expected_playing,
             follow_up_delays=command_follow_up_delays(command_type, command_policy.follow_up_refresh, combined_start),
         )

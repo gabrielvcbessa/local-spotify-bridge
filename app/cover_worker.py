@@ -16,16 +16,15 @@ from io import BytesIO
 
 from PIL import Image, ImageFile
 
-from . import cover_light
+from . import cover_full, cover_light
 from .art import center_crop_square
 
 
 # Pillow's default buffer is too small for a very busy cover at high quality.
 ImageFile.MAXBLOCK = 2**20
 
-# Part of every cache name. The first half belongs to the drawing. Change the second half with anything
-# in this file that changes a picture.
-RECIPE_VERSION = f"{cover_light.RECIPE_VERSION}-2"
+# Part of every cache name: the two drawings, and a number for anything in this file that changes a picture.
+RECIPE_VERSION = f"{cover_light.RECIPE_VERSION}-{cover_full.RECIPE_VERSION}-2"
 MAGIC = "cover-bundle-1"
 SIZE = 466
 LIGHT_SIZE = (466, 232)
@@ -37,7 +36,8 @@ COVER_STEPS = ((90, 0), (88, 2), (82, 2), (74, 2), (60, 2), (40, 2))
 LIGHT_STEPS = ((98, 0), (95, 0), (92, 0))
 GLOW_STEPS = ((95, 0),)
 TILE_STEPS = ((95, 0), (90, 0), (80, 0), (70, 2), (40, 2))
-MAX_BYTES = {"cover": 85_000, "held": 45_000, "light": 35_000, "glow": 14_000, "tile": 20_000}
+FULL_STEPS = ((95, 0), (92, 0), (88, 0))
+MAX_BYTES = {"cover": 85_000, "held": 45_000, "light": 35_000, "glow": 14_000, "tile": 20_000, "full": 14_000}
 
 
 class BadBundle(ValueError):
@@ -100,12 +100,16 @@ def make_bundle(raw: bytes, face: tuple[float, float, float, float] | None = Non
             raise ValueError(f"The drawing gave {image.mode} {image.size}, not RGB {LIGHT_SIZE}.")
     if result.tile.size != (cover_light.TILE, cover_light.TILE) or result.tile.mode != "RGB":
         raise ValueError(f"The drawing gave a tile of {result.tile.mode} {result.tile.size}.")
+    full = cover_full.make_small(cover)
+    if full.size != (cover_full.SMALL, cover_full.SMALL) or full.mode != "RGB":
+        raise ValueError(f"The drawing gave a full light of {full.mode} {full.size}.")
     pictures = {
         "cover": (cover, COVER_STEPS),
         "held": (held_down(cover), COVER_STEPS),
         "light": (result.light, LIGHT_STEPS),
         "glow": (result.glow, GLOW_STEPS),
         "tile": (result.tile, TILE_STEPS),
+        "full": (full, FULL_STEPS),
     }
     entries, payloads = [], []
     for name, (image, steps) in pictures.items():

@@ -277,6 +277,7 @@ async def build_devices_payload(
         limit=limit,
         suggested_device_id=suggested_device_id,
         is_bedroom=runtime.settings.is_bedroom,
+        speaker_names=runtime.settings.speaker_name_map,
     )
 
 
@@ -304,6 +305,7 @@ async def build_devices_page_payload(
             "expandable": False,
             "item_kind": "device",
             "suggested": item["suggested"],
+            "display_name": item["display_name"],
         }
         | ({"bedroom": True} if item.get("bedroom") else {})
         for item in devices["items"]

@@ -6,8 +6,9 @@ It is a topic of its own, so firmware that does not know it never receives it.
 import logging
 from typing import Any
 
-from . import library_payloads, runtime
+from . import device_targets, library_payloads, runtime
 from .cover_pictures import description_path, state_covers
+from .display_names import display_names
 from .knob_mqtt import envelope
 from .models import PlaybackSnapshot
 from .mqtt_contract import MQTT_KNOB_SCHEMA_VERSION
@@ -37,7 +38,19 @@ def _room(state: PlaybackSnapshot | None) -> dict[str, Any] | None:
         "id": state.device_id,
         "name": state.device_name,
         "bedroom": runtime.settings.is_bedroom(state.device_id, state.device_name),
+        "display_name": _display_name(state),
     }
+
+
+def _display_name(state: PlaybackSnapshot) -> str | None:
+    """The same name as in the `devices` message, also for a speaker that is not in the list."""
+    room = {"id": state.device_id, "name": state.device_name}
+    others = [
+        device
+        for device in device_targets.cached_devices or []
+        if (device.get("id") != state.device_id if state.device_id else device.get("name") != state.device_name)
+    ]
+    return display_names([room, *others], runtime.settings.speaker_name_map)[0]
 
 
 def _playlist(state: PlaybackSnapshot | None) -> dict[str, Any] | None:

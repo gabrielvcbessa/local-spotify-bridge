@@ -165,7 +165,7 @@ async def test_broker_drops_previous_on_source_change_even_after_next():
 
 
 @pytest.mark.anyio
-async def test_broker_drops_previous_when_track_changes_without_forward_or_finish():
+async def test_broker_keeps_previous_when_track_changes_without_forward_or_finish():
     broker = ConnectionBroker(Settings())
 
     await broker.publish_if_changed(
@@ -192,11 +192,11 @@ async def test_broker_drops_previous_when_track_changes_without_forward_or_finis
     )
 
     assert broker.current_state is not None
-    assert broker.current_state.previous_track is None
+    assert broker.current_state.previous_track["id"] == "track-1"
 
 
 @pytest.mark.anyio
-async def test_broker_drops_previous_when_new_track_was_not_previous_next_track():
+async def test_broker_keeps_previous_when_new_track_was_not_previous_next_track():
     broker = ConnectionBroker(Settings())
 
     await broker.publish_if_changed(
@@ -223,4 +223,4 @@ async def test_broker_drops_previous_when_new_track_was_not_previous_next_track(
     )
 
     assert broker.current_state is not None
-    assert broker.current_state.previous_track is None
+    assert broker.current_state.previous_track["id"] == "track-1"

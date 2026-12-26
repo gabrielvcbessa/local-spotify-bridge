@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import json
+import logging
 import time
 from collections import OrderedDict, deque
 from collections.abc import Awaitable, Callable
@@ -14,12 +15,16 @@ from fastapi import WebSocket
 from .config import Settings
 from .errors import FAILED, INVALID_PAYLOAD, error_code_for_exception, error_envelope, exception_envelope
 from .models import PlaybackSnapshot, StateEnvelope
+from .play_history import PlayHistory, playback_track_changed
 from .telemetry import telemetry
 
 try:
     import paho.mqtt.client as mqtt
 except ImportError:  # pragma: no cover - dependency is present in package installs
     mqtt = None
+
+
+logger = logging.getLogger(__name__)
 
 
 def states_are_meaningfully_different(
@@ -145,6 +150,10 @@ class ConnectionBroker:
         self._mqtt_payload_fingerprints: dict[str, str] = {}
         self._mqtt_retained_payloads: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._forward_transition_expected_until = 0.0
+        self._back_transition_expected_until = 0.0
+        self._history = PlayHistory()
+        self._older_tracks_loader: Callable[[PlaybackSnapshot], Awaitable[list[dict[str, Any]]]] | None = None
+        self.current_state_at_monotonic: float | None = None
         self._lock = asyncio.Lock()
         self._mqtt_topic_handlers: dict[str, Callable[[str, bool], Awaitable[None]]] = {}
         self._background_tasks: set[asyncio.Future[None]] = set()
@@ -196,6 +205,12 @@ class ConnectionBroker:
 
     def set_display_active_handler(self, handler: Callable[[], None]) -> None:
         self._display_active_handler = handler
+
+    def set_older_tracks_loader(
+        self, loader: Callable[[PlaybackSnapshot], Awaitable[list[dict[str, Any]]]] | None
+    ) -> None:
+        """Called once after a start, for the songs that played before the bridge was there."""
+        self._older_tracks_loader = loader
 
     async def start(self) -> None:
         if not self._settings.mqtt_enabled:
@@ -469,11 +484,11 @@ class ConnectionBroker:
         self.mark_playback_check_succeeded()
         first_observation = not self._state_initialized
         track_changed = playback_track_changed(self.current_state, new_state)
-        new_state = enrich_with_previous_track(
-            self.current_state,
-            new_state,
-            forward_transition_expected=self.forward_transition_expected,
-        )
+        if new_state is not None:
+            self._history.observe(
+                new_state, forward=self.forward_transition_expected, back=self.back_transition_expected
+            )
+            new_state = self._with_adjacent_tracks(new_state)
         changed = states_are_meaningfully_different(
             self.current_state,
             new_state,
@@ -485,13 +500,66 @@ class ConnectionBroker:
         self._state_initialized = True
         if track_changed:
             self.clear_forward_transition_expected()
+            self.clear_back_transition_expected()
         self.current_state = new_state
+        self.current_state_at_monotonic = time.monotonic()
         self._version += 1
+        self._load_older_tracks_once(new_state)
         await self.publish("playback.changed" if changed else "playback.refreshed", new_state, force_mqtt=force)
         return True
 
+    def _with_adjacent_tracks(self, state: PlaybackSnapshot) -> PlaybackSnapshot:
+        update: dict[str, Any] = {}
+        previous = self._history.previous
+        if previous != state.previous_track:
+            update["previous_track"] = previous
+        if state.next_track is None and self._settings.spotify_preload_next_enabled and self._history.following:
+            update["next_track"] = self._history.following
+        return state.model_copy(update=update) if update else state
+
+    def _load_older_tracks_once(self, state: PlaybackSnapshot | None) -> None:
+        if self._older_tracks_loader is None or state is None:
+            return
+        add = self._history.wants_older()
+        if add is None:
+            return
+        loader, self._older_tracks_loader = self._older_tracks_loader, None
+        self._spawn(self._load_older_tracks(loader, state, add))
+
+    async def _load_older_tracks(
+        self,
+        loader: Callable[[PlaybackSnapshot], Awaitable[list[dict[str, Any]]]],
+        state: PlaybackSnapshot,
+        add: Callable[[list[dict[str, Any]]], bool],
+    ) -> None:
+        try:
+            tracks = await loader(state)
+        except Exception as exc:
+            # Nice to have. The login may not even allow it.
+            logger.info("No earlier songs from Spotify: %s", type(exc).__name__)
+            return
+        if not add(tracks) or self.current_state is None:
+            return
+        completed = self._with_adjacent_tracks(self.current_state)
+        if completed is not self.current_state:
+            self.current_state = completed
+            self._version += 1
+            await self.publish("playback.changed", completed)
+
     def mark_forward_transition_expected(self, ttl_seconds: float = 12.0) -> None:
         self._forward_transition_expected_until = time.monotonic() + ttl_seconds
+        self._back_transition_expected_until = 0.0
+
+    def mark_back_transition_expected(self, ttl_seconds: float = 12.0) -> None:
+        self._back_transition_expected_until = time.monotonic() + ttl_seconds
+        self._forward_transition_expected_until = 0.0
+
+    @property
+    def back_transition_expected(self) -> bool:
+        return time.monotonic() < self._back_transition_expected_until
+
+    def clear_back_transition_expected(self) -> None:
+        self._back_transition_expected_until = 0.0
 
     def clear_forward_transition_expected(self) -> None:
         self._forward_transition_expected_until = 0.0
@@ -1064,138 +1132,6 @@ def strip_mqtt_volatile_fields(value: Any) -> Any:
     if isinstance(value, list):
         return [strip_mqtt_volatile_fields(item) for item in value]
     return value
-
-
-def enrich_with_previous_track(
-    previous: PlaybackSnapshot | None,
-    current: PlaybackSnapshot | None,
-    *,
-    forward_transition_expected: bool = False,
-    track_end_threshold_ms: int = 8_000,
-) -> PlaybackSnapshot | None:
-    if current is None or previous is None:
-        return current
-
-    previous_track = current.previous_track
-    if playback_track_changed(previous, current):
-        if (
-            same_playback_scope(previous, current)
-            and current_matches_previous_next_track(previous, current)
-            and (forward_transition_expected or playback_ended(previous, threshold_ms=track_end_threshold_ms))
-        ):
-            previous_track = track_preview_from_snapshot(previous)
-        else:
-            previous_track = None
-    elif previous.previous_track is not None:
-        previous_track = previous.previous_track if cached_track_matches_scope(previous.previous_track, current) else None
-
-    if previous_track == current.previous_track:
-        return current
-    return current.model_copy(update={"previous_track": previous_track})
-
-
-def playback_track_changed(previous: PlaybackSnapshot | None, current: PlaybackSnapshot | None) -> bool:
-    if previous is None or current is None:
-        return False
-    previous_identity = previous.item_id or previous.item_uri
-    current_identity = current.item_id or current.item_uri
-    return bool(previous_identity and current_identity and previous_identity != current_identity)
-
-
-def track_preview_from_snapshot(state: PlaybackSnapshot) -> dict[str, Any] | None:
-    if not state.item_id and not state.item_uri and not state.title:
-        return None
-    context = playback_context(state)
-    return {
-        "id": state.item_id,
-        "uri": state.item_uri,
-        "title": state.title,
-        "artists": state.artists,
-        "artist_text": ", ".join(state.artists),
-        "album": state.album,
-        "album_art_url": state.album_art_url,
-        "album_art_id": state.album_art_id,
-        "duration_ms": state.duration_ms,
-        "context_type": context["type"],
-        "context_uri": context["uri"],
-        "album_uri": playback_album_uri(state),
-    }
-
-
-def playback_ended(state: PlaybackSnapshot, *, threshold_ms: int) -> bool:
-    if state.progress_ms is None or state.duration_ms is None:
-        return False
-    return max(state.duration_ms - state.progress_ms, 0) <= threshold_ms
-
-
-def same_playback_scope(previous: PlaybackSnapshot, current: PlaybackSnapshot) -> bool:
-    previous_context_uri = playback_context(previous)["uri"]
-    current_context_uri = playback_context(current)["uri"]
-    if previous_context_uri or current_context_uri:
-        return bool(previous_context_uri and current_context_uri and previous_context_uri == current_context_uri)
-
-    previous_album_uri = playback_album_uri(previous)
-    current_album_uri = playback_album_uri(current)
-    if previous_album_uri or current_album_uri:
-        return bool(previous_album_uri and current_album_uri and previous_album_uri == current_album_uri)
-
-    if previous.album_art_id or current.album_art_id:
-        return bool(previous.album_art_id and current.album_art_id and previous.album_art_id == current.album_art_id)
-
-    return bool(previous.album and current.album and previous.album == current.album and previous.artists == current.artists)
-
-
-def current_matches_previous_next_track(previous: PlaybackSnapshot, current: PlaybackSnapshot) -> bool:
-    if previous.next_track is None:
-        return False
-    next_id = previous.next_track.get("id")
-    next_uri = previous.next_track.get("uri")
-    if next_id and current.item_id:
-        return next_id == current.item_id
-    if next_uri and current.item_uri:
-        return next_uri == current.item_uri
-    return False
-
-
-def cached_track_matches_scope(cached_track: dict[str, Any], current: PlaybackSnapshot) -> bool:
-    cached_context_uri = cached_track.get("context_uri")
-    current_context_uri = playback_context(current)["uri"]
-    if cached_context_uri or current_context_uri:
-        return bool(cached_context_uri and current_context_uri and cached_context_uri == current_context_uri)
-
-    cached_album_uri = cached_track.get("album_uri")
-    current_album_uri = playback_album_uri(current)
-    if cached_album_uri or current_album_uri:
-        return bool(cached_album_uri and current_album_uri and cached_album_uri == current_album_uri)
-
-    cached_album_art_id = cached_track.get("album_art_id")
-    if cached_album_art_id or current.album_art_id:
-        return bool(cached_album_art_id and current.album_art_id and cached_album_art_id == current.album_art_id)
-
-    return bool(cached_track.get("album") and current.album and cached_track.get("album") == current.album)
-
-
-def playback_context(state: PlaybackSnapshot) -> dict[str, str | None]:
-    raw_context = state.raw.get("context") if isinstance(state.raw, dict) else None
-    if not isinstance(raw_context, dict):
-        return {"type": None, "uri": None}
-    context_type = raw_context.get("type")
-    context_uri = raw_context.get("uri")
-    return {
-        "type": context_type if isinstance(context_type, str) else None,
-        "uri": context_uri if isinstance(context_uri, str) else None,
-    }
-
-
-def playback_album_uri(state: PlaybackSnapshot) -> str | None:
-    item = state.raw.get("item") if isinstance(state.raw, dict) else None
-    if not isinstance(item, dict):
-        return None
-    album = item.get("album")
-    if not isinstance(album, dict):
-        return None
-    uri = album.get("uri")
-    return uri if isinstance(uri, str) else None
 
 
 class ActivityAwarePoller:

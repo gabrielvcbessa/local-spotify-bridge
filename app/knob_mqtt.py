@@ -1,9 +1,10 @@
 import hashlib
 import json
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
+from .display_names import display_names
 from .models import CompactLibraryItem, CompactPage, PlaybackSnapshot
 from .store import TargetDevice
 
@@ -96,8 +97,11 @@ def devices_payload(
     limit: int,
     suggested_device_id: str | None = None,
     is_bedroom: Callable[[str | None, str | None], bool] | None = None,
+    speaker_names: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     window = devices[offset : offset + limit]
+    # From the whole list, because a short name has to be unique on every page.
+    shown = display_names(devices, speaker_names or {})[offset : offset + limit]
     target_device_id = target.device_id if target else None
     target_device_name = target.device_name if target else None
     items = []
@@ -116,6 +120,7 @@ def devices_payload(
                 "volume_control_supported": bool(device.get("supports_volume")),
                 "volume_percent": device.get("volume_percent"),
                 "suggested": bool(suggested_device_id and device_id == suggested_device_id),
+                "display_name": shown[slot],
             }
         )
         # Only where it is true, so the message stays what it was for everybody else.

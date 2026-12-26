@@ -31,6 +31,10 @@ THE RULES, in the order they are tried
 8 MASSES   The colours of the cover as light, each in its place: five colours, and each of 8 x 5 fields takes
            the one with most weight in it. A vote, not an average, which would go brown. It is the halo and
            the glow of a tile.
+  PEARL    A cover without real colour has no masses worth showing, only grey and brown patches. It gives one
+           smooth light instead, champagne at the rim to silver above. In between the two are mixed, so a
+           nearly grey cover does not jump. What counts is the most coloured quarter of the fields: a black
+           cover with a little neon keeps its neon.
 9 AMOUNT   Sharp pictures and glows are brought to the same felt brightness: a white cover is a soft pearl
            and a black one is not dead.
 
@@ -82,7 +86,7 @@ LETTER_MIN = (
 SHIFT = 60  # rule 6: how far the band may move to save a line
 CALM = 0.65  # rule 3: share of calm cells from which a cover may be shown as a sharp band
 TILE = 120  # The side of the tile in pixels. It is part of RECIPE_VERSION, so another size makes every picture again.
-RECIPE_VERSION = f"8.{TILE}"
+RECIPE_VERSION = f"9.{TILE}"
 TILE_MEAN, TILE_P98 = 0.30, 0.75  # rule 7: a light cover is held to these (linear luminance)
 HALO_FELT = 2400.0  # rule 7: the light under the tile (before the tile covers its middle)
 MASS_K, MASS_GRID, MASS_BLUR = (
@@ -90,6 +94,7 @@ MASS_K, MASS_GRID, MASS_BLUR = (
     (8, 5),
     18,
 )  # rule 8: colours, fields, blur radius in picture pixels
+PEARL_LO, PEARL_HI = 0.48, 0.62  # rule 8: up to this colour all pearl, and from this one no pearl
 MASS_BOX = (
     33,
     44,
@@ -750,6 +755,7 @@ def _masses(cover, amount):
         cen = [(a[0] / a[3], a[1] / a[3], a[2] / a[3]) if a[3] else q for a, q in zip(acc, cen)]
     gw, gh = MASS_GRID
     cells = []
+    sats = []
     for gy in range(gh):
         for gx in range(gw):
             vote = [0.0] * len(cen)
@@ -760,6 +766,7 @@ def _masses(cover, amount):
             lin = [S2L[int(clamp(v, 0, 255))] for v in c]
             mx = max(max(lin), 1e-4)
             sat = 1 - min(lin) / mx
+            sats.append(sat)
             pure = [
                 (v / mx) ** (1.0 + 0.5 * min(1.0, sat * 2.5)) for v in lin
             ]  # deeper when it has a colour; a neutral stays neutral
@@ -796,6 +803,40 @@ def _masses(cover, amount):
             int(round(l2s(c[1]) * 255)),
             int(round(l2s(c[2]) * 255)),
         )
+    out = out.resize((W, H), Image.BICUBIC)
+    out = _trim(out, felt(out), amount)
+    p = 1 - sstep(PEARL_LO, PEARL_HI, _colour(sats))
+    if p <= 0:
+        return out
+    mix = Image.blend(out, _pearl(amount), p)
+    return _trim(mix, felt(mix), amount)
+
+
+def _colour(sats):
+    """Rule 8: the mean saturation of the most coloured quarter of the fields."""
+    quarter = len(sats) // 4
+    return sum(sorted(sats)[-quarter:]) / quarter
+
+
+def _pearl(amount):
+    """Rule 8: the light of a cover without colour. It depends on nothing but `amount`."""
+    buf = []
+    total = 0.0
+    tanh = math.tanh
+    for x, y, e, _, _, _, t, cap in _geo(2):
+        c = [(PEARL_WARM[j] * (1 - t) + PEARL_COOL[j] * t) * e for j in range(3)]
+        buf.append((x, y, c, cap))
+        total += lum(c) + 0.25 * (max(c) - min(c))
+    k = amount / max(total * 4, 1.0)
+    out = Image.new("RGB", (W // 2, H // 2))
+    op = out.load()
+    for x, y, c, cap in buf:
+        c = [v * k for v in c]
+        Y = lum(c)
+        if Y > 1e-9:
+            q = min(P95_MAX * tanh(Y / P95_MAX), cap * tanh(Y / cap) if cap < 1 else 1.0) / Y
+            c = [v * q for v in c]
+        op[x, y] = tuple(int(round(l2s(v) * 255)) for v in c)
     out = out.resize((W, H), Image.BICUBIC)
     return _trim(out, felt(out), amount)
 

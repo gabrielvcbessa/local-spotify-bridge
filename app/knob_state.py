@@ -291,6 +291,8 @@ async def publish_mqtt_status(
 async def refresh_devices_and_publish(client: SpotifyClient) -> dict[str, Any]:
     payload = await device_targets.build_devices_payload(client, request_id=None, offset=0, limit=10, refresh=True)
     await runtime.broker.publish_mqtt_retained("devices", payload)
+    # A new speaker can change which short names are unique.
+    await scene.publish_scene(runtime.broker.current_state)
     return payload
 
 

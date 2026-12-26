@@ -54,6 +54,7 @@ playlist-read-private
 playlist-read-collaborative
 user-library-read
 user-library-modify
+user-read-recently-played   # optional: the recent songs, and going back after a restart
 ```
 
 ## Access Key
@@ -575,7 +576,7 @@ The knob should compare `knob_art_version`; if unchanged, it can skip fetching a
 
 ## Song Pictures
 
-Five JPEG files for each cover, for a round 466 x 466 display. The numbers are from 40 ordinary album covers:
+Six JPEG files for each cover, for a round 466 x 466 display. The numbers are from 40 ordinary album covers:
 
 | Name | Size | What | Typical | Limit |
 | --- | --- | --- | --- | --- |
@@ -584,8 +585,9 @@ Five JPEG files for each cover, for a round 466 x 466 display. The numbers are f
 | `light` | 466 x 232 | the light behind the words, black outside; the last row is the last row of the glass | 18 kB | 35 kB |
 | `glow` | 466 x 232 | the same light without a picture in it | 12 kB | 14 kB |
 | `tile` | 120 x 120 | the whole cover, small; mean luminance at most 0.30, 98th percentile at most 0.75 | 13 kB | 20 kB |
+| `full` | 233 x 233 | the light over the whole glass, at half its size | 9 kB | 14 kB |
 
-All five are 152 kB on average and stay under 200 kB. `held` is only for bedrooms.
+All six are 161 kB on average and stay under 200 kB. `held` is only for bedrooms.
 
 The `kind` tells how to show the song:
 
@@ -596,6 +598,10 @@ The `kind` tells how to show the song:
 
 Every cover has a `tile`, so the device may choose it for the other kinds too. It then belongs on `glow`,
 because `light` already has a picture in it. The tile is square and has no edge; the device rounds its corners.
+
+`full` is another way to show any kind, instead of `light`, `glow` and `tile`. The device enlarges it to
+466 x 466 bilinearly and adds the edge of the glass, which is the same for every cover. Text in the middle keeps
+a contrast of more than 7:1 on it.
 
 ```text
 GET /v1/knob/pictures/<image_id>.json
@@ -612,7 +618,7 @@ The current song goes before all others. Status 502 or 503 comes with `Retry-Aft
 again for a minute. While the song is current, next or previous the bridge then tries again by itself, with
 growing pauses, and `scene` tells when it worked.
 
-The JPEGs are baseline. `light` and `glow` have full colour resolution, and are at most 2 of 255 away from the
+The JPEGs are baseline. `light`, `glow` and `full` have full colour resolution, and are at most 2 of 255 away from the
 drawing in the mean of 8 x 8 pixels, so a 4 x 4 ordered dither to RGB565 shows no bands. Next to the edge of
 the light a few black pixels can decode to values up to 4.
 
@@ -622,7 +628,8 @@ One process with low priority does the drawing, one cover at a time; it is stopp
 
 The drawing is in `app/cover_light.py` alone. To replace it, keep `make_light(cover, face=None)`, `TILE` and
 `RECIPE_VERSION`; a new version makes every picture again. The constant `TILE` is the side of the tile and part
-of that version. The device takes the size from the JSON.
+of that version. The device takes the size from the JSON. `app/cover_full.py` draws `full`, and is replaced in
+the same way with `make_small(cover)` and its own `RECIPE_VERSION`.
 
 The bridge does not look for faces. The drawing can use a face box, and works without one.
 
@@ -759,12 +766,34 @@ Firmware behavior:
 - If `device.volume_control_supported` is `false`, do not send volume commands.
 - `next_track` is optional advisory preload data from Spotify's queue endpoint. It may be `null` and
   should not be treated as a promise that the next command will play that exact track.
-- `previous_track` is optional advisory history for knob-side image caching. It is only kept after a
-  forward transition caused by `next` or a song reaching the end, and only when the bridge can confirm
-  the previous/current tracks are in the same playlist or album and the current track matches the
-  previous snapshot's `next_track`. Otherwise it is `null`.
+- `previous_track` is the song before this one, to show on the way back. Spotify does not tell it, so the bridge
+  remembers the last 20 songs of the same playlist or album; see [Going Back](#going-back). It is advisory, never
+  the current song, and `null` when the bridge knows none.
+- After a step back, `next_track` is the song just left, until Spotify's queue says what really comes next.
 - Use `context.display_name` for UI text. The server resolves playlist names when possible and falls
   back to album name for non-playlist or unresolved contexts.
+
+#### Going Back
+
+A change to the last song of the history is a step back; every other change in the same playlist or album adds
+the song that was left. A new playlist or album starts a new history. After a restart, the bridge asks once for
+the recently played songs and takes those of the present playlist or album. This needs the scope
+`user-read-recently-played`; without it, the history fills again with the next songs.
+
+The guess can be wrong. After a song was picked by hand, Spotify goes back in the order of the playlist, and
+after shuffle was switched, in a new order. A song from the queue is not a step on Spotify's way back either. The
+state then shows the song that really plays, and the history starts again from there.
+
+Spotify's `previous` can also start the same song again: some speakers do this when the song has played for more
+than about three seconds. The knob sees which it was in the `command_result`:
+
+| `confirmation_reason` | What happened |
+| --- | --- |
+| `track_changed` | Another song plays; `observed_track_id` names it |
+| `track_restarted` | The same song plays from its beginning; `previous_track` stays |
+| `track_unchanged` | Neither was seen in time; `ok` is `false` |
+
+The song in the retained `state` is right in all three cases.
 
 Playlist context names are cached by playlist id for 24 hours. If the name is not cached, the snapshot
 returns immediately with `display_name` set to `fallback_name` and triggers a resolve when possible.
@@ -843,7 +872,7 @@ firmware does not subscribe to it. It is sent on every change, on `refresh`, and
 {
   "schema_version": 2,
   "track_id": "...",
-  "room": { "id": "...", "name": "...", "bedroom": false },
+  "room": { "id": "...", "name": "...", "bedroom": false, "display_name": "..." },
   "playlist": { "uri": "spotify:playlist:...", "index": 3, "total": 27 },
   "repeat": "off",
   "pictures": {
@@ -856,11 +885,29 @@ firmware does not subscribe to it. It is sent on every change, on `refresh`, and
 
 - `room.bedroom` is true for the speakers in `BEDROOM_SPEAKERS`. In `devices`, such a speaker has
   `"bedroom": true`; the others have no such field.
+- `display_name` is the short name to show, also in each item of `devices` and of the device page; see
+  [Speaker Names](#speaker-names). Use `name` and `id` for everything else.
 - `playlist.index` counts from 0 in the order of `library_playlists`. It is `null` for a playlist outside of
   the library, and until the list was read once.
 - `repeat` is `off`, `all` or `one`.
 - A song without a cover has `null`. `state` is `ready`, `preparing` or `failed`. `pictures` is `null` when
   `COVER_PICTURES_ENABLED=false`.
+
+#### Speaker Names
+
+`name` is always the name that Spotify gives. `display_name` is made from it for a small display:
+
+- A leading owner goes: "Someone's Kitchen" is shown as "Kitchen".
+- An owner after "de", "do" or "da" goes only for a personal device, which has a digit or a word such as "iPhone"
+  or "notebook" before it: "iPhone de Someone" is shown as "iPhone". "Sala de Estar" stays.
+- A number of five or more digits at the end goes, and a last word in brackets.
+- The full name stays if nothing would be left, or if another speaker would have the same name.
+
+A name of your own always wins. The key is the name or the device id:
+
+```dotenv
+SPEAKER_NAMES=Someone's Speaker 12345=Kitchen;0123456789abcdef=Office
+```
 
 The retained `control_state` message is a smaller retained payload for fast control surfaces. It
 includes play state, track identity/title/artist, context label, progress/duration, device

@@ -52,9 +52,12 @@ but follow-up state publications reconcile the UI with Spotify.
 - `app/art.py`: image proxy, resize/cache, and display-ready RGB565 conversion.
 - `app/cover_light.py`: draws the light, the glow and the tile from a cover. Can be replaced
   as a whole; its rules are tested in `tests/test_cover_light.py`.
+- `app/cover_full.py`: draws the light over the whole glass, in the same way.
 - `app/cover_worker.py`: the process that makes and encodes the pictures of a song.
 - `app/cover_pictures.py`: prepares, caches and hands out these pictures.
 - `app/scene.py`, `app/clock.py`: the `scene` message and the clock for the knob.
+- `app/play_history.py`: the songs before the current one, for `previous_track`.
+- `app/display_names.py`: short speaker names for the knob. Match by the real name.
 - `app/profiles.py`: advertised bridge profile registry.
 - `tests/`: unit and contract coverage. MQTT behavior is concentrated in
   `test_mqtt_contract.py`, `test_mqtt_broker.py`, and `test_command_refresh.py`.

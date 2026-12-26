@@ -50,7 +50,7 @@ def test_scene_content(monkeypatch, pictures_on):
     payload = scene.scene_payload(state(), version=4)
 
     assert payload["track_id"] == "track"
-    assert payload["room"] == {"id": "speaker-1", "name": "Quiet Room", "bedroom": True}
+    assert payload["room"] == {"id": "speaker-1", "name": "Quiet Room", "bedroom": True, "display_name": "Quiet Room"}
     assert payload["playlist"] == {"uri": PLAYLIST, "index": 1, "total": 2}
     assert payload["repeat"] == "all"
     assert payload["pictures"] == {
