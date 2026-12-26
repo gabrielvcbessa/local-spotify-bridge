@@ -1,14 +1,12 @@
 """The pictures of a song for the knob: made ahead, kept on disk, handed out by image id.
 
 One file per cover and recipe holds all its pictures. The work happens in app/cover_worker.py, one cover
-at a time, in a process that is stopped when it takes too long.
+at a time, in the process of app/cover_process.py.
 """
 
 import asyncio
 import logging
-import os
 import re
-import sys
 import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
@@ -18,7 +16,8 @@ from pathlib import Path
 from typing import Any
 
 from .config import Settings
-from .cover_worker import RECIPE_VERSION, BadBundle, read_bundle
+from .cover_process import CoverProcess, PicturesUnavailable
+from .cover_worker import RECIPE_VERSION, BadBundle, Picture, read_bundle
 from .image_fetch import ImageNotAllowed, ImageUnavailable
 from .models import PlaybackSnapshot
 
@@ -31,14 +30,6 @@ RETRY_AFTER_SECONDS = 60.0
 RETRY_MAX_SECONDS = 900.0
 MAX_WAITING = 8
 KNOWN_URLS = 200
-
-
-class PicturesUnavailable(RuntimeError):
-    """There are no pictures for this cover. The message is safe to show."""
-
-    def __init__(self, message: str, *, status_code: int = 502) -> None:
-        super().__init__(message)
-        self.status_code = status_code
 
 
 @dataclass(frozen=True)
@@ -68,8 +59,11 @@ class SongPictures:
             },
         }
 
+    def picture(self, name: str) -> Picture:
+        return next(entry for entry in self.header["pictures"] if entry["name"] == name), self.files[name]
+
     def version(self, name: str) -> str:
-        return next(entry["version"] for entry in self.header["pictures"] if entry["name"] == name)
+        return self.picture(name)[0]["version"]
 
 
 def picture_path(image_id: str, name: str) -> str:
@@ -98,45 +92,18 @@ def _cover(image_id: Any, url: Any) -> tuple[str, str] | None:
     return image_id, url
 
 
-async def run_worker(raw: bytes, timeout_seconds: float) -> bytes:
-    environment = {key: os.environ[key] for key in ("PATH", "LANG", "PYTHONPATH") if key in os.environ}
-    process = await asyncio.create_subprocess_exec(
-        sys.executable,
-        "-m",
-        "app.cover_worker",
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        cwd=Path(__file__).resolve().parents[1],
-        env=environment | {"PYTHONDONTWRITEBYTECODE": "1"},
-    )
-    try:
-        async with asyncio.timeout(timeout_seconds):
-            output, errors = await process.communicate(raw)
-    except TimeoutError:
-        raise PicturesUnavailable("Making the pictures took too long.", status_code=503) from None
-    finally:
-        if process.returncode is None:
-            process.kill()
-            await process.wait()
-    if process.returncode != 0:
-        logger.warning("The cover worker failed: %s", errors.decode(errors="replace").strip()[-300:])
-        raise PicturesUnavailable("The pictures could not be made from this cover.")
-    return output
-
-
 class CoverPictures:
     def __init__(
         self,
         settings: Settings,
         fetch: Callable[[str], Awaitable[bytes]],
         *,
-        worker: Callable[[bytes, float], Awaitable[bytes]] = run_worker,
+        worker: CoverProcess | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._settings = settings
         self._fetch = fetch
-        self._worker = worker
+        self._worker = worker or CoverProcess()
         self._clock = clock
         self._root = Path(settings.data_path).parent / "cover-pictures"
         self._memory: OrderedDict[str, SongPictures] = OrderedDict()
@@ -153,6 +120,12 @@ class CoverPictures:
         self._looking: set[str] = set()
         self._waiting: dict[str, asyncio.Future[None]] = {}
         self._working: str | None = None
+        # The download and drawing of `_working`. It is given up when the current song needs the turn.
+        self._work: asyncio.Task[tuple[SongPictures, bytes]] | None = None
+        self._current: str | None = None
+        # The pictures of covers in work that are done already, and a future that ends with the next one.
+        self._parts: dict[str, dict[str, Picture]] = {}
+        self._next_part: dict[str, asyncio.Future[None]] = {}
         self._ready_handler: Callable[[str], Awaitable[None]] | None = None
         self.last_seconds: float | None = None
 
@@ -178,17 +151,23 @@ class CoverPictures:
         for image_id, url in covers:
             self._remember_url(image_id, url)
         self._shown = list(dict.fromkeys(image_id for image_id, _ in covers))
-        # A newer state replaces what an older one still waits for. The cover in work is finished.
+        self._current = state.album_art_id if state is not None else None
+        # A newer state replaces what an older one still waits for. The cover in work is finished, unless the
+        # current song needs the turn.
         for image_id in self._ahead_only - set(self._shown) - {self._working}:
-            # Forgotten at once, so the same cover can be started again before this task has ended.
-            self._tasks.pop(image_id).cancel()
-            self._looking.discard(image_id)
-            self._ahead_only.discard(image_id)
+            self._forget(image_id)
         for image_id in set(self._retries) - set(self._shown):
             self._retries.pop(image_id).cancel()
             self._failures_in_a_row.pop(image_id, None)
         for image_id in self._shown:
             self._make_ahead(image_id)
+
+    def _forget(self, image_id: str) -> None:
+        """At once, so the same cover can be started again before this task has ended."""
+        self._tasks.pop(image_id).cancel()
+        self._looking.discard(image_id)
+        self._ahead_only.discard(image_id)
+        self._parts.pop(image_id, None)
 
     def _make_ahead(self, image_id: str) -> None:
         if image_id in self._memory or image_id in self._tasks:
@@ -234,6 +213,28 @@ class CoverPictures:
         # The work goes on for the next caller when this one gives up.
         return await asyncio.shield(task)
 
+    async def picture(self, image_id: str, name: str) -> Picture:
+        """One picture and its description, as soon as it is done. The others may still be missing."""
+        song = asyncio.ensure_future(self.get(image_id))
+        try:
+            while not song.done():
+                part = self._parts.get(image_id, {}).get(name)
+                if part is not None:
+                    return part
+                news = self._next_part.get(image_id)
+                if news is None:
+                    news = self._next_part[image_id] = asyncio.get_running_loop().create_future()
+                await asyncio.wait({song, news}, return_when=asyncio.FIRST_COMPLETED)
+            return (await song).picture(name)
+        finally:
+            song.cancel()  # Only this wait. The work goes on.
+
+    def _show_part(self, image_id: str, entry: dict[str, Any], payload: bytes) -> None:
+        self._parts.setdefault(image_id, {})[entry["name"]] = (entry, payload)
+        news = self._next_part.pop(image_id, None)
+        if news is not None:
+            news.set_result(None)
+
     def _start(self, image_id: str) -> asyncio.Task[SongPictures]:
         # From the start, so a less urgent cover cannot overtake before this one has looked.
         self._looking.add(image_id)
@@ -247,6 +248,8 @@ class CoverPictures:
             del self._tasks[image_id]
             self._ahead_only.discard(image_id)
             self._looking.discard(image_id)
+            self._parts.pop(image_id, None)
+            self._next_part.pop(image_id, None)
         self._give_turn()
         if not task.cancelled():
             task.exception()  # Also when nobody waits any more.
@@ -277,12 +280,30 @@ class CoverPictures:
         return song
 
     async def _make_in_turn(self, image_id: str) -> SongPictures:
+        while (made := await self._make_at_turn(image_id)) is None:
+            pass  # It made room for the current song, and waits again.
+        song, data = made
+        try:
+            await asyncio.to_thread(self._write, image_id, data)
+        except OSError as exc:
+            logger.warning("Could not store the pictures of a cover: %s", exc)
+        return song
+
+    async def _make_at_turn(self, image_id: str) -> tuple[SongPictures, bytes] | None:
         turn = self._waiting[image_id] = asyncio.get_running_loop().create_future()
         self._looking.discard(image_id)
         self._give_turn()
         try:
             await turn
-            return await self._make(image_id)
+            work = self._work = asyncio.create_task(self._make(image_id))
+            self._give_turn()  # The current song may have come since.
+            # Cancelled is either this task, which wait() raises, or only the work.
+            try:
+                await asyncio.wait({work})
+            finally:
+                self._work = None
+                work.cancel()
+            return None if work.cancelled() else work.result()
         finally:
             if self._waiting.get(image_id) is turn:
                 del self._waiting[image_id]
@@ -294,8 +315,16 @@ class CoverPictures:
         return self._shown.index(image_id) if image_id in self._shown else len(self._shown)
 
     def _give_turn(self) -> None:
-        """The songs of the knob go first, in their order, then the others in the order they came."""
+        """The songs of the knob go first, in their order, then the others in the order they came.
+
+        The current song does not even wait for the cover in work, which is then made again later.
+        """
         if self._working is not None:
+            if self._current in self._waiting and self._working != self._current and self._work is not None:
+                if self._working in self._ahead_only - set(self._shown):
+                    self._forget(self._working)
+                else:
+                    self._work.cancel()
             return
         # A cancelled song stays here until its own task runs again. It must not get the turn.
         self._waiting = {image_id: turn for image_id, turn in self._waiting.items() if not turn.done()}
@@ -307,7 +336,8 @@ class CoverPictures:
         self._working = first
         self._waiting.pop(first).set_result(None)
 
-    async def _make(self, image_id: str) -> SongPictures:
+    async def _make(self, image_id: str) -> tuple[SongPictures, bytes]:
+        self._worker.warm()  # It can start while the cover is on its way.
         url = self._urls.get(image_id) or f"https://i.scdn.co/image/{image_id}"
         try:
             raw = await self._fetch(url)
@@ -315,17 +345,16 @@ class CoverPictures:
             missing = getattr(exc, "status_code", None) == 404
             raise PicturesUnavailable(str(exc), status_code=404 if missing else 502) from exc
         started = self._clock()
-        data = await self._worker(raw, self._settings.cover_pictures_timeout_seconds)
+        data = await self._worker.draw(
+            raw,
+            self._settings.cover_pictures_timeout_seconds,
+            lambda entry, payload: self._show_part(image_id, entry, payload),
+        )
         self.last_seconds = round(self._clock() - started, 2)
         try:
-            song = SongPictures(image_id, *read_bundle(data))
+            return SongPictures(image_id, *read_bundle(data)), data
         except BadBundle as exc:
             raise PicturesUnavailable("The pictures could not be made from this cover.") from exc
-        try:
-            await asyncio.to_thread(self._write, image_id, data)
-        except OSError as exc:
-            logger.warning("Could not store the pictures of a cover: %s", exc)
-        return song
 
     async def _tell(self, image_id: str) -> None:
         if self._ready_handler is None:
@@ -344,6 +373,7 @@ class CoverPictures:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        await self._worker.stop()
 
     def _remember_url(self, image_id: str, url: str) -> None:
         self._urls[image_id] = url
@@ -424,5 +454,10 @@ class CoverPictures:
             "bytes": sum(sizes),
             "max_bytes": self._settings.cover_pictures_cache_max_bytes,
             "last_seconds": self.last_seconds,
+            "worker": {
+                "running": self._worker.running,
+                "starts": self._worker.starts,
+                "peak_mb": self._worker.peak_megabytes,
+            },
             "recent_failures": len(self._failed),
         }

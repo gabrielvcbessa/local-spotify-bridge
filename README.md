@@ -613,8 +613,12 @@ GET /v1/knob/pictures/<image_id>/<name>.jpg?v=<version>
 gives 304.
 
 The bridge makes the pictures ahead for the current, the next and the previous song. This takes about half a
-second for one cover, more on a slow server. A request for pictures that do not exist yet waits for them.
-The current song goes before all others. Status 502 or 503 comes with `Retry-After`; a failure is not tried
+second for one cover, more on a slow server. A request for pictures that do not exist yet waits for them: the
+JSON for all of them, a JPEG only for itself. `full` is drawn first and is done after a sixth of the time. A device
+that shows it can therefore ask for `/v1/knob/pictures/<image_id>/full.jpg`, without `v`, as soon as a song
+appears, and for the JSON after that. The `state` in `scene` is `ready` only when all six are there.
+The current song goes before all others: a neighbour that is being drawn is given up for it, and made again later.
+Status 502 or 503 comes with `Retry-After`; a failure is not tried
 again for a minute. While the song is current, next or previous the bridge then tries again by itself, with
 growing pauses, and `scene` tells when it worked.
 
@@ -622,9 +626,11 @@ The JPEGs are baseline. `light`, `glow` and `full` have full colour resolution, 
 drawing in the mean of 8 x 8 pixels, so a 4 x 4 ordered dither to RGB565 shows no bands. Next to the edge of
 the light a few black pixels can decode to values up to 4.
 
-One process with low priority does the drawing, one cover at a time; it is stopped after
-`COVER_PICTURES_TIMEOUT_SECONDS`. Results stay in `cover-pictures/` next to `DATA_PATH`, up to
-`COVER_PICTURES_CACHE_MAX_BYTES`, and the least recently used go first. `/health.cover_pictures` shows the state.
+One process with low priority does the drawing, one cover at a time. It stays for the next cover (60 to 90 MB),
+and is ended after 15 minutes without one. A cover that takes longer than `COVER_PICTURES_TIMEOUT_SECONDS` ends it
+too; so do 500 covers or more than 256 MB, and the next cover starts a new one. Results stay in `cover-pictures/` next to `DATA_PATH`, up to
+`COVER_PICTURES_CACHE_MAX_BYTES`, and the least recently used go first. `/health.cover_pictures` shows the state;
+`last_seconds` is the time for the last cover without its download, and `worker` tells about the process.
 
 The drawing is in `app/cover_light.py` alone. To replace it, keep `make_light(cover, face=None)`, `TILE` and
 `RECIPE_VERSION`; a new version makes every picture again. The constant `TILE` is the side of the tile and part
@@ -632,6 +638,13 @@ of that version. The device takes the size from the JSON. `app/cover_full.py` dr
 the same way with `make_small(cover)` and its own `RECIPE_VERSION`.
 
 The bridge does not look for faces. The drawing can use a face box, and works without one.
+
+To see how long the drawing takes on a machine, also inside the container:
+
+```bash
+python scripts/cover_timing.py
+docker exec -i <container> python - < scripts/cover_timing.py
+```
 
 To judge the pictures for covers of your own:
 

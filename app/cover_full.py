@@ -4,7 +4,7 @@
 than 20 px, so the device enlarges it to 466 x 466 bilinearly. The colour runs to the edge of the glass: there is
 no ring, line or border anywhere.
 
-This file can be replaced as a whole. The rest of the bridge uses only RECIPE_VERSION, SMALL and make_small(cover).
+This file can be replaced as a whole. The rest of the bridge uses only RECIPE_VERSION, SMALL, make_small(cover) and warm_up().
 Any change to the picture needs a new RECIPE_VERSION.
 
 FIELD   The colours of the cover, each where it is on the cover: five colours, and each of 9 x 9 fields takes the
@@ -147,6 +147,11 @@ def _target():
                 side = SIDE_Y * sstep(120, 250, r) ** 1.4 * below
                 _T.append((x, y, deep, foot + side))
     return _T
+
+
+def warm_up():
+    """What the first picture would have to compute for all that follow."""
+    _target()
 
 
 def make_small(cover):
