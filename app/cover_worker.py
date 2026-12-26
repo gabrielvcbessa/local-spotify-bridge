@@ -17,7 +17,7 @@ from io import BytesIO
 from PIL import Image, ImageFile
 
 from . import cover_full, cover_light
-from .art import center_crop_square
+from .crop import center_crop_square
 
 
 # Pillow's default buffer is too small for a very busy cover at high quality.
