@@ -295,7 +295,11 @@ class CoverPictures:
 
     def _give_turn(self) -> None:
         """The songs of the knob go first, in their order, then the others in the order they came."""
-        if self._working is not None or not self._waiting:
+        if self._working is not None:
+            return
+        # A cancelled song stays here until its own task runs again. It must not get the turn.
+        self._waiting = {image_id: turn for image_id, turn in self._waiting.items() if not turn.done()}
+        if not self._waiting:
             return
         first = min(self._waiting, key=self._urgency)
         if any(self._urgency(image_id) < self._urgency(first) for image_id in self._looking):

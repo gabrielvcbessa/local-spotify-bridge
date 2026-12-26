@@ -392,3 +392,17 @@ def test_switched_off(client, bench):
     assert client.get(f"/v1/knob/pictures/{ONE}.json").status_code == 404
     bench.pictures.prepare(song(ONE))
     assert bench.fetched == []
+
+
+def test_a_cancelled_song_never_gets_the_turn(bench):
+    async def scenario():
+        pictures, loop = bench.pictures, asyncio.get_running_loop()
+        cancelled, alive = loop.create_future(), loop.create_future()
+        cancelled.cancel()
+        pictures._waiting = {ONE: cancelled, TWO: alive}
+        pictures._give_turn()
+        assert alive.done()
+        assert pictures._working == TWO
+        assert not pictures._waiting
+
+    asyncio.run(scenario())
