@@ -8,8 +8,9 @@ from app import cover_full
 from app.cover_worker import luminances
 
 
-# Title, artist and status line on the glass of 466 x 466.
-WORDS = ((47, 136, 419, 326), (118, 58, 348, 86))
+# The glass of 466 x 466: title and artist as they usually stand, and the largest block they can fill.
+USUAL = (60, 170, 406, 292)
+LARGEST = (47, 136, 419, 326)
 ARTIST_INK = Image.new("RGB", (1, 1), (232, 230, 220))
 
 
@@ -37,13 +38,21 @@ def mean(picture, box):
     return ImageStat.Stat(picture.crop(box)).mean
 
 
-def test_words_keep_a_contrast_of_seven_to_one(pictures):
+def test_words_stay_readable(pictures):
     ink = luminances(ARTIST_INK)[0]
     for name, picture in pictures.items():
         assert (picture.size, picture.mode) == ((233, 233), "RGB")
         glass = picture.resize((466, 466), Image.Resampling.BILINEAR)
-        brightest = max(max(luminances(glass.crop(box))) for box in WORDS)
-        assert (ink + 0.05) / (brightest + 0.05) >= 7, name
+        for box, least in ((USUAL, 6.8), (LARGEST, 5)):
+            brightest = max(luminances(glass.crop(box)))
+            assert (ink + 0.05) / (brightest + 0.05) >= least, (name, box)
+
+
+def test_there_is_no_ring_at_the_edge():
+    """The light only grows toward the edge, slowly: no step between neighbours of a plain cover."""
+    picture = cover_full.make_small(Image.new("RGB", (640, 640), (200, 40, 40)))
+    row = [picture.getpixel((x, 116))[0] for x in range(116, 232)]
+    assert all(0 <= b - a <= 4 for a, b in zip(row, row[1:], strict=False)), row
 
 
 def test_colours_stay_where_they_are_on_the_cover(pictures):

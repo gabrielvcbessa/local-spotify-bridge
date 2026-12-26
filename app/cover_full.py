@@ -1,18 +1,17 @@
 """The light of a cover over the whole glass: an option beside the light at the bottom (cover_light.py).
 
 `make_small(cover)` returns a soft picture of 233 x 233, half the size of the round glass. Nothing in it is finer
-than 20 px, so the device enlarges it to 466 x 466 bilinearly. The device also multiplies it by the edge of the
-glass (groove, hairline, black rim), which is the same for every cover.
+than 20 px, so the device enlarges it to 466 x 466 bilinearly. The colour runs to the edge of the glass: there is
+no ring, line or border anywhere.
 
 This file can be replaced as a whole. The rest of the bridge uses only RECIPE_VERSION, SMALL and make_small(cover).
 Any change to the picture needs a new RECIPE_VERSION.
 
 FIELD   The colours of the cover, each where it is on the cover: five colours, and each of 9 x 9 fields takes the
         one with most weight in it. They are deepened and blurred together.
-DEEP    Inside the ring the colour is dark but not grey, and a place without colour is darker still. So the words
-        on it keep a contrast of more than 7:1.
-FOOT    Below the words the light rises: it still comes from below.
-RING    The last 22 px carry the colour brightly, less above than below.
+DEEP    In the middle the colour is dark but not grey, and a place without colour is darker still, for the words.
+FOOT    The light comes from below: a pool about the lowest point of the glass, fading upward.
+SIDE    Toward the edge the colour gains slowly, over 130 px, less above than below.
 PEARL   A cover without real colour is champagne at the foot and silver at the top.
 LEVEL   A dark place of the cover gives less light: a black cover with neon is black with neon.
 """
@@ -21,7 +20,7 @@ import math
 
 from PIL import Image, ImageFilter
 
-RECIPE_VERSION = "10"
+RECIPE_VERSION = "11"
 SMALL = 233
 
 N, C = 466, 233.0  # The glass, and its centre.
@@ -34,13 +33,9 @@ DEEP_LO, DEEP_HI = 0.010, 0.040  # Luminance (linear) at the centre, and at radi
 DEEP_GREY = (
     0.40  # A colourless place has only this share of it: grey at 4 % looks like a grey screen.
 )
-FOOT_FROM, FOOT_TO, FOOT_Y = (
-    100,
-    236,
-    0.34,
-)  # The light from below: from here to here under the centre, luminance.
-RING_FROM, RING_TO, RING_Y = 208.0, 225.0, 0.30
-TOP_SHARE = 0.55  # The ring above the centre has this share of the ring below.
+FOOT_Y, FOOT_REACH = 0.34, 205  # The light from below: luminance, and how far it reaches in px.
+SIDE_Y = 0.10  # What the colour gains at the edge.
+TOP_SHARE = 0.55  # The edge above the centre has this share of the edge below.
 LEVEL_MIN = 0.35
 PEARL_LO, PEARL_HI = 0.57, 0.70  # Up to this colour all pearl, and from this one no pearl.
 PEARL_WARM, PEARL_COOL = (1.00, 0.86, 0.70), (0.80, 0.88, 1.00)
@@ -146,13 +141,11 @@ def _target():
                 dx, dy = x * 2 + 1 - C, y * 2 + 1 - C
                 r = math.hypot(dx, dy)
                 deep = DEEP_LO + (DEEP_HI - DEEP_LO) * sstep(40, 200, r)
-                foot = FOOT_Y * sstep(FOOT_FROM, FOOT_TO, dy) ** 1.3 * (0.35 + 0.65 * (r / C) ** 2)
-                ring = (
-                    RING_Y
-                    * sstep(RING_FROM, RING_TO, r)
-                    * (TOP_SHARE + (1 - TOP_SHARE) * sstep(-140, 140, dy))
-                )
-                _T.append((x, y, deep, max(foot, ring) + 0.3 * min(foot, ring)))
+                pool = math.hypot(dx * 0.62, 250 - dy) / FOOT_REACH
+                foot = FOOT_Y * (1 - sstep(0, 1, pool)) ** 1.35
+                below = TOP_SHARE + (1 - TOP_SHARE) * sstep(-140, 140, dy)
+                side = SIDE_Y * sstep(120, 250, r) ** 1.4 * below
+                _T.append((x, y, deep, foot + side))
     return _T
 
 
