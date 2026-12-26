@@ -5,6 +5,7 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from .display_names import display_names
+from .tidy_names import shown_names
 from .models import CompactLibraryItem, CompactPage, PlaybackSnapshot
 from .store import TargetDevice
 
@@ -62,7 +63,7 @@ def library_page_payload(
         "limit": compact.limit,
         "total": compact.total,
         "items": items,
-    }
+    } | shown_names(title, key="display_name")
     return envelope(version=version, payload=payload, hash_payload={k: v for k, v in payload.items() if k != "request_id"})
 
 
@@ -83,7 +84,7 @@ def library_item_payload(item: CompactLibraryItem, slot: int) -> dict[str, Any]:
         "playable": item.playable if item.playable is not None else True,
         "expandable": item_kind == "playlist",
         "item_kind": item_kind,
-    }
+    } | shown_names(item.title, item.subtitle.split(", ") if item_kind == "track" and item.subtitle else None, key="display_name")
 
 
 def devices_payload(

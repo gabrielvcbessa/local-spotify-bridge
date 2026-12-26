@@ -6,6 +6,7 @@ from typing import Any
 from .art import ArtOptions, art_version
 from .context_cache import playback_context_parts
 from .models import PlaybackSnapshot
+from .tidy_names import shown_names
 
 
 def knob_context(state: PlaybackSnapshot, context_name: str | None = None) -> dict[str, str | None]:
@@ -22,7 +23,7 @@ def knob_context(state: PlaybackSnapshot, context_name: str | None = None) -> di
         "name": name,
         "display_name": display_name,
         "fallback_name": fallback_name,
-    }
+    } | shown_names(display_name)
     return context
 
 
@@ -83,7 +84,7 @@ def knob_snapshot(
         "artist_text": artist_text,
         "album": state.album,
         "saved": state.item_saved,
-    }
+    } | shown_names(state.title, state.artists)
     modes = {"shuffle": state.shuffle_state, "repeat": state.repeat_state}
     art = knob_art_payload(state, base_url, art_options)
     next_track = knob_cached_track_payload(state.next_track, base_url, art_options)
@@ -156,7 +157,7 @@ def knob_cached_track_payload(
         }
     else:
         cached_track["art"] = None
-    return cached_track
+    return cached_track | shown_names(cached_track.get("title"), cached_track.get("artists"))
 
 
 def knob_art_payload(

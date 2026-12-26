@@ -10,12 +10,14 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+import httpx
 from fastapi import WebSocket
 
 from .config import Settings
+from .editions import Editions
 from .errors import FAILED, INVALID_PAYLOAD, error_code_for_exception, error_envelope, exception_envelope
 from .models import PlaybackSnapshot, StateEnvelope
-from .play_history import PlayHistory, playback_track_changed
+from .play_history import PlayHistory, playback_track_changed, track_preview_from_snapshot
 from .telemetry import telemetry
 
 try:
@@ -152,6 +154,10 @@ class ConnectionBroker:
         self._forward_transition_expected_until = 0.0
         self._back_transition_expected_until = 0.0
         self._history = PlayHistory()
+        self.editions = Editions()
+        self._edition_lookup: Callable[[str], Awaitable[dict[str, Any] | None]] | None = None
+        self._edition_lookup_allowed: Callable[[], bool] = lambda: True
+        self._edition_asked: str | None = None
         self._older_tracks_loader: Callable[[PlaybackSnapshot], Awaitable[list[dict[str, Any]]]] | None = None
         self.current_state_at_monotonic: float | None = None
         self._lock = asyncio.Lock()
@@ -205,6 +211,11 @@ class ConnectionBroker:
 
     def set_display_active_handler(self, handler: Callable[[], None]) -> None:
         self._display_active_handler = handler
+
+    def set_edition_lookup(
+        self, lookup: Callable[[str], Awaitable[dict[str, Any] | None]], *, allowed: Callable[[], bool]
+    ) -> None:
+        self._edition_lookup, self._edition_lookup_allowed = lookup, allowed
 
     def set_older_tracks_loader(
         self, loader: Callable[[PlaybackSnapshot], Awaitable[list[dict[str, Any]]]] | None
@@ -485,6 +496,11 @@ class ConnectionBroker:
         first_observation = not self._state_initialized
         track_changed = playback_track_changed(self.current_state, new_state)
         if new_state is not None:
+            self.editions.observe(new_state, track_preview_from_snapshot(new_state))
+            self._look_up_edition(new_state.next_track)
+            next_track = self.editions.resolve(new_state.next_track)
+            if next_track is not new_state.next_track:
+                new_state = new_state.model_copy(update={"next_track": next_track})
             self._history.observe(
                 new_state, forward=self.forward_transition_expected, back=self.back_transition_expected
             )
@@ -510,11 +526,15 @@ class ConnectionBroker:
 
     def _with_adjacent_tracks(self, state: PlaybackSnapshot) -> PlaybackSnapshot:
         update: dict[str, Any] = {}
-        previous = self._history.previous
+        previous = self.editions.resolve(self._history.previous)
         if previous != state.previous_track:
             update["previous_track"] = previous
-        if state.next_track is None and self._settings.spotify_preload_next_enabled and self._history.following:
-            update["next_track"] = self._history.following
+        following = state.next_track
+        if following is None and self._settings.spotify_preload_next_enabled:
+            following = self._history.following
+        following = self.editions.resolve(following)
+        if following != state.next_track:
+            update["next_track"] = following
         return state.model_copy(update=update) if update else state
 
     def _load_older_tracks_once(self, state: PlaybackSnapshot | None) -> None:
@@ -538,7 +558,37 @@ class ConnectionBroker:
             # Nice to have. The login may not even allow it.
             logger.info("No earlier songs from Spotify: %s", type(exc).__name__)
             return
-        if not add(tracks) or self.current_state is None:
+        if add(tracks):
+            await self._publish_adjacent_tracks()
+
+    def _look_up_edition(self, track: dict[str, Any] | None) -> None:
+        """Ask once for each new next song which edition of it will play."""
+        track_id = track.get("id") if track else None
+        if self._edition_lookup is None or not track_id or track_id == self._edition_asked:
+            return
+        if self.editions.knows(track_id) or not self._edition_lookup_allowed():
+            return
+        self._edition_asked = track_id
+        self._spawn(self._learn_edition(self._edition_lookup, track_id))
+
+    async def _learn_edition(
+        self, lookup: Callable[[str], Awaitable[dict[str, Any] | None]], track_id: str
+    ) -> None:
+        try:
+            plays = await lookup(track_id)
+        except Exception as exc:
+            # Nice to have. Without an answer the song stays as the queue names it.
+            logger.info("The playable edition of the next song is unknown: %s", type(exc).__name__)
+            if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 403:
+                self._edition_lookup = None  # Spotify does not offer it to this app.
+            return
+        # What played meanwhile is worth more than the answer.
+        if plays is not None and not self.editions.knows(track_id):
+            self.editions.learn(track_id, plays)
+            await self._publish_adjacent_tracks()
+
+    async def _publish_adjacent_tracks(self) -> None:
+        if self.current_state is None:
             return
         completed = self._with_adjacent_tracks(self.current_state)
         if completed is not self.current_state:

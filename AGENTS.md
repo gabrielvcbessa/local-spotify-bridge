@@ -57,6 +57,8 @@ but follow-up state publications reconcile the UI with Spotify.
 - `app/cover_pictures.py`: prepares, caches and hands out these pictures.
 - `app/scene.py`, `app/clock.py`: the `scene` message and the clock for the knob.
 - `app/play_history.py`: the songs before the current one, for `previous_track`.
+- `app/tidy_names.py`: song, artist and playlist names in capitals, written calmly for the knob.
+- `app/editions.py`: which edition of a song plays instead of the one in the queue or a list.
 - `app/display_names.py`: short speaker names for the knob. Match by the real name.
 - `app/profiles.py`: advertised bridge profile registry.
 - `tests/`: unit and contract coverage. MQTT behavior is concentrated in

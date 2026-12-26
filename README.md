@@ -766,12 +766,27 @@ Firmware behavior:
 - If `device.volume_control_supported` is `false`, do not send volume commands.
 - `next_track` is optional advisory preload data from Spotify's queue endpoint. It may be `null` and
   should not be treated as a promise that the next command will play that exact track.
+- The queue can name another edition of a song than the one Spotify plays, with another id and cover. The bridge
+  asks once for each new next song (`GET /tracks/{id}` with a market), not while Spotify limits requests, and
+  remembers the last 500 answers and what really played. `next_track` can therefore change shortly after a new
+  song. Library lists get the title and cover of the played edition and keep their own `id` and `uri`, with which
+  they must be started. Two editions of a recording count as one song for `previous_track`.
 - `previous_track` is the song before this one, to show on the way back. Spotify does not tell it, so the bridge
   remembers the last 20 songs of the same playlist or album; see [Going Back](#going-back). It is advisory, never
   the current song, and `null` when the bridge knows none.
 - After a step back, `next_track` is the song just left, until Spotify's queue says what really comes next.
 - Use `context.display_name` for UI text. The server resolves playlist names when possible and falls
   back to album name for non-playlist or unresolved contexts.
+
+- A name in capitals comes a second time, written calmly: `display_title` and `display_artist` in `track`,
+  `next_track`, `previous_track` and at the top of `control_state`; `display_title` in `context`; `display_name`
+  for playlists and songs in library lists (songs also `display_artist`), and for the playlist a page belongs to.
+  These fields are there **only when they differ**: without one, show the real name. The real names stay as Spotify
+  sends them, and only they belong in commands and comparisons. `scene` has no such names.
+  - Only a part in capitals changes; parts end at " - ", brackets and "/". `Noite - AO VIVO` gives `Noite - Ao Vivo`.
+  - Capitals stay for known abbreviations (`MC`, `DJ`, `MTG`, `BH`, `DNA`), words without a vowel, words with a
+    digit, initials with dots and Roman numerals. So `HUMBLE.` gives `Humble.`, and `DNA.` stays.
+  - An artist of one word stays (`ANAVITÓRIA`), also after "feat."; longer ones change (`MC HARIEL`, `MC Hariel`).
 
 #### Going Back
 
