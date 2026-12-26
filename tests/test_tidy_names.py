@@ -46,7 +46,8 @@ from app.tidy_names import shown_names, tidy_artist, tidy_artists, tidy_title
         ("LOYALTY. FEAT. RIHANNA.", "Loyalty. feat. RIHANNA."),
         ("SAUDADE", "Saudade"),
         ("TKN", "TKN"),
-        ("SHH", "Shh"),
+        ("NA NA NA", "Na Na Na"),
+        ("VEM NO NA NA NA COMIGO", "Vem no Na Na Na Comigo"),
         # English
         ("THE END OF THE ROAD", "The End of the Road"),
         ("WHAT DO YOU WAIT FOR", "What Do You Wait For"),
@@ -73,6 +74,8 @@ def test_names_that_shout(name, shown):
         "Brasil (BR)",
         "iPhone",
         "A",
+        "ABBA",
+        "ABBA!",
         "X",
         "1406",
         "24/7",
@@ -111,7 +114,7 @@ def test_artists(name, shown):
 def test_only_names_that_differ_are_sent():
     assert shown_names("Tudo", ["IZA"]) == {}
     assert shown_names(None, None) == {}
-    assert shown_names("TUDO", ["IZA", "MC HARIEL"]) == {"display_title": "Tudo", "display_artist": "IZA, MC Hariel"}
+    assert shown_names("NOITE", ["IZA", "MC HARIEL"]) == {"display_title": "Noite", "display_artist": "IZA, MC Hariel"}
     assert tidy_artists(["IZA", "Tim Maia"]) == "IZA, Tim Maia"
 
 
@@ -167,6 +170,17 @@ def test_lists_have_both_names():
     assert (song["title"], song["subtitle"]) == ("TUDO DE BOM", "MC HARIEL, IZA")
     assert (song["display_name"], song["display_artist"]) == ("Tudo de Bom", "MC Hariel, IZA")
     assert "display_name" not in library_item_payload(CompactLibraryItem(title="Funk do RJ"), 0)
+
+
+def test_songs_and_albums_lose_the_edition_and_playlists_keep_their_words():
+    song = library_item_payload(CompactLibraryItem(title="Canto (feat. Davi) - 2011 Remaster", subtitle="Ana, Davi", duration_ms=1), 0)
+    assert (song["title"], song["display_name"]) == ("Canto (feat. Davi) - 2011 Remaster", "Canto")
+    assert "display_name" not in library_item_payload(CompactLibraryItem(title="Rock (Deluxe)"), 0)
+    snapshot, control = messages("CANTO DO MAR - RADIO EDIT", ["Ana"], "Rock (Deluxe)")
+    assert snapshot["track"]["display_title"] == control["display_title"] == "Canto do Mar"
+    assert shown(snapshot["context"]) == shown(control["context"]) == {}
+    album = PlaybackSnapshot(album="Mar (Deluxe Edition)", raw={"context": {"type": "album", "uri": "spotify:album:a"}})
+    assert mqtt_control_state_payload(1, album)["context"]["display_title"] == "Mar"
 
 
 async def test_a_page_of_a_playlist_names_it_in_both_ways():

@@ -777,16 +777,21 @@ Firmware behavior:
 - After a step back, `next_track` is the song just left, until Spotify's queue says what really comes next.
 - Use `context.display_name` for UI text. The server resolves playlist names when possible and falls
   back to album name for non-playlist or unresolved contexts.
-
-- A name in capitals comes a second time, written calmly: `display_title` and `display_artist` in `track`,
+- A name in capitals, or with words about the edition, comes a second time in a clean form: `display_title` and `display_artist` in `track`,
   `next_track`, `previous_track` and at the top of `control_state`; `display_title` in `context`; `display_name`
   for playlists and songs in library lists (songs also `display_artist`), and for the playlist a page belongs to.
   These fields are there **only when they differ**: without one, show the real name. The real names stay as Spotify
   sends them, and only they belong in commands and comparisons. `scene` has no such names.
   - Only a part in capitals changes; parts end at " - ", brackets and "/". `Noite - AO VIVO` gives `Noite - Ao Vivo`.
   - Capitals stay for known abbreviations (`MC`, `DJ`, `MTG`, `BH`, `DNA`), words without a vowel, words with a
-    digit, initials with dots and Roman numerals. So `HUMBLE.` gives `Humble.`, and `DNA.` stays.
+    digit, initials with dots and Roman numerals. So `HUMBLE.` gives `Humble.`, and `DNA.` stays. A whole name that
+    is one word of at most four letters stays too (`ABBA`).
   - An artist of one word stays (`ANAVITÓRIA`), also after "feat."; longer ones change (`MC HARIEL`, `MC Hariel`).
+  - Songs and albums lose words that only name the edition, in brackets or after " - ": remaster (with a year),
+    single, album, mono, stereo or radio version or edit, deluxe, bonus track; also in Portuguese and Spanish.
+    `(feat. X)`, `(ft. X)`, `(com X)` and `(with X)` go when every X is in the artist line. What names another
+    recording stays: Ao Vivo, Live, Acoustic, Remix, Instrumental, Demo, Sped up. So
+    `Canto do Mar (feat. Davi Luz) - Ao Vivo` gives `Canto do Mar - Ao Vivo`. Playlist names keep all their words.
 
 #### Going Back
 
@@ -894,19 +899,75 @@ firmware does not subscribe to it. It is sent on every change, on `refresh`, and
     "current": { "image_id": "...", "path": "/v1/knob/pictures/<image_id>.json", "state": "ready" },
     "next": { "image_id": "...", "path": "/v1/knob/pictures/<image_id>.json", "state": "preparing" },
     "previous": null
-  }
+  },
+  "last": null
 }
 ```
 
+- `last` is for the screen on which nothing plays; see [Play Again](#play-again).
 - `room.bedroom` is true for the speakers in `BEDROOM_SPEAKERS`. In `devices`, such a speaker has
   `"bedroom": true`; the others have no such field.
 - `display_name` is the short name to show, also in each item of `devices` and of the device page; see
   [Speaker Names](#speaker-names). Use `name` and `id` for everything else.
-- `playlist.index` counts from 0 in the order of `library_playlists`. It is `null` for a playlist outside of
+- `playlist.index` counts from 0 in the order of the last `library/playlists` message; compare the `uri` as well. It is `null` for a playlist outside of
   the library, and until the list was read once.
 - `repeat` is `off`, `all` or `one`.
 - A song without a cover has `null`. `state` is `ready`, `preparing` or `failed`. `pictures` is `null` when
   `COVER_PICTURES_ENABLED=false`.
+
+#### Recent Playlists
+
+Bridges with the feature `recent_playlists` send `library_playlists` in this order: the playlist that plays, the two
+that played last before it, then all others in the order of `sort_order`. Those two have a field at their end:
+
+| `recent` | Last heard |
+| --- | --- |
+| `before` | today, directly before the one that plays (or as the last one, when nothing plays) |
+| `today`, `yesterday` | on that day, in the time zone of `TIME_ZONE` |
+| `earlier` | before yesterday |
+
+The other items have no such field. The bridge sees all playback of the account, also from a phone, and keeps the
+last playlists in `recent-playlists.json` next to `DATA_PATH`. Playlists outside of the library are not in the list.
+`library_page` with `kind: "playlists"` keeps the old order.
+
+**The order can change while a list is open on the knob.** Take a copy of the list with its `uri`s when it opens, and
+choose by `uri` from that copy. Firmware that does this says so with `"holds_lists": true` in its `availability`
+message, and gets a new order at once, first `library/playlists` and then `scene`. For firmware that reports
+`display` without `holds_lists`, a new order waits until `display` is `dim` or `off`, because such firmware
+can look up a chosen row in the newest list. The `recent` marks may change at any time, also without a new order.
+
+A `library_playlists` request without `limit` returns the whole list, about 0.5 kB for each playlist, so 60 fit into 32 KiB. The bridge sends
+its own later updates in the window size of the last request from `offset` 0, or 6 playlists before the first one.
+
+#### Play Again
+
+With the feature `play_last`, `scene.last` names the last playlist and the room where it played, while nothing plays:
+
+```json
+"last": {
+  "playlist": { "uri": "spotify:playlist:...", "name": "...", "index": 0, "display_name": "..." },
+  "room": { "id": "...", "name": "...", "bedroom": false, "display_name": "..." }
+}
+```
+
+It is `null` while music plays, and when the playlist is no longer in the library or Spotify does not list the room.
+`playlist.display_name` is only there when it differs; `room.display_name` is always there. The command starts it:
+
+```json
+{ "request_id": "knob-114", "type": "play_last", "uri": "spotify:playlist:...", "device_id": "..." }
+```
+
+`uri` and `device_id` are optional. Send what the screen showed: if the bridge knows another one by then, nothing starts.
+The music goes on where Spotify stopped, if Spotify still holds that playlist. Otherwise the playlist starts with its
+first song. Both happen in the named room, with the checks of a start with `"transfer": true`, and with the same early
+answer. The command does not touch the volume: as for any other start, send `volume_set` with the `device_id` first.
+
+| `error_envelope.code` | Why nothing started |
+| --- | --- |
+| `device_gone` | the room is not available |
+| `not_allowed` | music already plays, or the room cannot be controlled |
+| `failed` | there is no last playlist any more, or it is another one than the command names |
+| `spotify_busy` | Spotify could not say whether something plays |
 
 #### Speaker Names
 
@@ -1037,7 +1098,11 @@ MQTT command examples:
 { "request_id": "knob-110", "type": "play_library_item", "context_uri": "spotify:playlist:...", "item_uri": "spotify:track:..." }
 { "request_id": "knob-111", "type": "save_current_track", "track_uri": "spotify:track:..." }
 { "request_id": "knob-112", "type": "unsave_current_track", "track_uri": "spotify:track:..." }
+{ "request_id": "knob-114", "type": "play_last" }
 ```
+
+`save_current_track` and `unsave_current_track` take the same fields: `track_uri` or `track_id`, and without both the
+song that plays. Their results have the same form, with `track_saved` `true` or `false`.
 
 `select_source` and `play_library_item` can start directly on another speaker with an explicit
 `device_id` and `"transfer": true`:

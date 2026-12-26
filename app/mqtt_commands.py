@@ -24,6 +24,7 @@ MQTT_COMMAND_POLICIES: dict[str, MqttCommandPolicy] = {
     "save_current_track": MqttCommandPolicy(follow_up_refresh=True),
     "unsave_current_track": MqttCommandPolicy(follow_up_refresh=True),
     "play_library_item": MqttCommandPolicy(follow_up_refresh=True, playback_affecting=True),
+    "play_last": MqttCommandPolicy(follow_up_refresh=True, playback_affecting=True),
 }
 
 MQTT_READY_TARGET_GUARDED_COMMANDS = (

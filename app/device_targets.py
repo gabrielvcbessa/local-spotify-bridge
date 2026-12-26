@@ -98,6 +98,15 @@ def target_device_from_list(devices: list[dict[str, Any]], target: TargetDevice)
     return None
 
 
+def last_room() -> dict[str, Any] | None:
+    """The speaker that played last, if Spotify still lists it."""
+    room = runtime.recent_playlists.room
+    if room is None or cached_devices is None:
+        return None
+    device = target_device_from_list(cached_devices, TargetDevice(device_id=room["id"], device_name=room["name"]))
+    return device if device is not None and device.get("id") else None
+
+
 def target_device_readiness_from_devices(
     target: TargetDevice | None,
     devices: list[dict[str, Any]] | None,

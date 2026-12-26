@@ -12,6 +12,7 @@ from .display_names import display_names
 from .knob_mqtt import envelope
 from .models import PlaybackSnapshot
 from .mqtt_contract import MQTT_KNOB_SCHEMA_VERSION
+from .tidy_names import shown_names
 
 
 logger = logging.getLogger(__name__)
@@ -27,6 +28,7 @@ def scene_payload(state: PlaybackSnapshot | None, *, version: int) -> dict[str, 
         "playlist": _playlist(state),
         "repeat": REPEAT_MODES.get(state.repeat_state or "") if state else None,
         "pictures": _pictures(state),
+        "last": None if state is not None and state.is_playing else last_played(),
     }
     return envelope(version=version, payload=payload)
 
@@ -34,21 +36,41 @@ def scene_payload(state: PlaybackSnapshot | None, *, version: int) -> dict[str, 
 def _room(state: PlaybackSnapshot | None) -> dict[str, Any] | None:
     if state is None or not (state.device_id or state.device_name):
         return None
+    return _speaker(state.device_id, state.device_name)
+
+
+def _speaker(device_id: str | None, name: str | None) -> dict[str, Any]:
     return {
-        "id": state.device_id,
-        "name": state.device_name,
-        "bedroom": runtime.settings.is_bedroom(state.device_id, state.device_name),
-        "display_name": _display_name(state),
+        "id": device_id,
+        "name": name,
+        "bedroom": runtime.settings.is_bedroom(device_id, name),
+        "display_name": _display_name(device_id, name),
     }
 
 
-def _display_name(state: PlaybackSnapshot) -> str | None:
+def last_played() -> dict[str, Any] | None:
+    """The last playlist and its room, as long as both are still there."""
+    playlist = library_payloads.last_playlist()
+    speaker = device_targets.last_room()
+    if playlist is None or speaker is None or speaker.get("is_restricted"):
+        return None
+    name = playlist.get("name")
+    uri = playlist["uri"]
+    known = library_payloads.playlist_uris
+    return {
+        "playlist": {"uri": uri, "name": name, "index": known.index(uri) if uri in known else None}
+        | shown_names(name, key="display_name", playlist=True),
+        "room": _speaker(speaker["id"], speaker.get("name")),
+    }
+
+
+def _display_name(device_id: str | None, name: str | None) -> str | None:
     """The same name as in the `devices` message, also for a speaker that is not in the list."""
-    room = {"id": state.device_id, "name": state.device_name}
+    room = {"id": device_id, "name": name}
     others = [
         device
         for device in device_targets.cached_devices or []
-        if (device.get("id") != state.device_id if state.device_id else device.get("name") != state.device_name)
+        if (device.get("id") != device_id if device_id else device.get("name") != name)
     ]
     return display_names([room, *others], runtime.settings.speaker_name_map)[0]
 

@@ -3,7 +3,8 @@
 A name is cut into parts at " - ", brackets and "/". Only a part in which no word has a small letter is changed.
 In such a part each word gets a capital, and small words such as "de" or "of" get none inside it. What stays in
 capitals: the abbreviations in _KEEP, words without a vowel (TKN), words with a digit (G15), initials (R.E.M.)
-and Roman numerals. So "HUMBLE." becomes "Humble.", and "DNA." stays.
+and Roman numerals. So "HUMBLE." becomes "Humble.", and "DNA." stays. A whole name of one word with at most
+four letters stays too, because it is often made of initials (ABBA).
 
 The name of an artist can be stylised on purpose. One word stays as it is (ANAVITÓRIA); longer names are tidied.
 """
@@ -11,6 +12,8 @@ The name of an artist can be stylised on purpose. One word stays as it is (ANAVI
 import re
 from collections.abc import Iterable
 from functools import lru_cache
+
+from .clean_titles import clean_title
 
 
 _PARTS = re.compile(r"( [-–—] |[()\[\]{}/])")
@@ -40,12 +43,15 @@ _ENGLISH = frozenset(
 )
 # "Eu vi" is no numeral, "Parte VI" is one.
 _BEFORE_VI = frozenset("eu te já ja nunca não nao que só so nem o a lhe".split())
+_SHORT_NAME = 4
 _CLITICS = frozenset("me te se lo la los las lhe lhes nos vos o a os as de da do".split())
 
 
 @lru_cache(maxsize=2048)
 def tidy_title(name: str) -> str:
     """The name of a song, an album or a playlist."""
+    if len(name.split()) == 1 and len(_letters(name)) <= _SHORT_NAME:
+        return name
     return "".join(_tidy_part(part) if index % 2 == 0 else part for index, part in enumerate(_PARTS.split(name)))
 
 
@@ -59,12 +65,19 @@ def tidy_artists(names: Iterable[str]) -> str:
     return ", ".join(tidy_artist(name) for name in names)
 
 
-def shown_names(title: str | None, artists: Iterable[str] | None = None, *, key: str = "display_title") -> dict[str, str]:
-    """The fields to add to a message: only names that differ from the real ones."""
+def shown_names(
+    title: str | None, artists: Iterable[str] | None = None, *, key: str = "display_title", playlist: bool = False
+) -> dict[str, str]:
+    """The fields to add to a message: only names that differ from the real ones.
+
+    Somebody chose the name of a playlist, so it keeps all its words.
+    """
     fields = {}
-    if title and tidy_title(title) != title:
-        fields[key] = tidy_title(title)
     artists = [artist for artist in artists or [] if artist]
+    if title:
+        shown = tidy_title(title if playlist else clean_title(title, artists))
+        if shown != title:
+            fields[key] = shown
     if tidy_artists(artists) != ", ".join(artists):
         fields["display_artist"] = tidy_artists(artists)
     return fields
@@ -101,6 +114,8 @@ def _tidy_words(text: str) -> str:
         starts = index == 0 or any(sign in between for sign in ".!?:")
         inside = not starts and index < len(words) - 1
         after = plain[index - 1] if index else None
+        if plain[index] in plain[index + 1 : index + 2] or plain[index] == after:
+            inside = False  # "Na Na Na" is no "in the".
         result += [between, _tidy_word(word[0], small if inside else (), after=after, last=index == len(words) - 1)]
         end = word.end()
         if text[word.start() - 1 : word.start()] in ("$", "@") or text[end : end + 1] in ("$", "@"):

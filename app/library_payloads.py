@@ -1,5 +1,6 @@
 """Library and playlist payloads for the knob."""
 
+from dataclasses import dataclass, field
 from typing import Any
 
 from . import device_targets, runtime, scene
@@ -10,14 +11,28 @@ from .spotify import SpotifyClient, compact_playlists, compact_recent_tracks, co
 from .tidy_names import shown_names
 
 
-# The order of all playlists, as last read. It gives the playing one its number in the list.
+FIRST_WINDOW = 6
+
+
+@dataclass
+class ReadPlaylists:
+    """The playlists as Spotify last gave them, sorted, before the recent ones go to the top."""
+
+    items: list[dict[str, Any]] = field(default_factory=list)
+    total: int = 0
+    # What the knob last asked for from the start of the list. None is the whole list.
+    window: int | None = FIRST_WINDOW
+
+
+# The order of all playlists, as last sent. It gives the playing one its number in the list.
 playlist_uris: list[str] = []
+read_playlists = ReadPlaylists()
 
 
 async def refresh_library_and_publish(client: SpotifyClient) -> None:
     root_payload = await build_library_root_payload(client)
     await runtime.broker.publish_mqtt_retained("library/root", root_payload)
-    playlists_payload = await build_full_playlists_payload(client, offset=0, limit=6)
+    playlists_payload = await build_full_playlists_payload(client, offset=0, limit=read_playlists.window)
     await runtime.broker.publish_mqtt_retained("library/playlists", playlists_payload)
     await scene.publish_scene(runtime.broker.current_state)
     page_payload = await build_library_page_payload(
@@ -46,7 +61,6 @@ async def build_library_root_payload(client: SpotifyClient) -> dict[str, Any]:
 
 
 async def fetch_all_playlists(client: SpotifyClient) -> dict[str, Any]:
-    global playlist_uris
     limit = 50
     offset = 0
     total: int | None = None
@@ -67,15 +81,60 @@ async def fetch_all_playlists(client: SpotifyClient) -> dict[str, Any]:
         if total is not None and offset >= total:
             break
 
-    items = sort_playlist_items(items)
-    playlist_uris = [item.get("uri") or "" for item in items]
+    read_playlists.items = sort_playlist_items(items)
+    read_playlists.total = total if total is not None else len(items)
     return {
-        "items": items,
+        "items": read_playlists.items,
         "limit": len(items),
         "offset": 0,
-        "total": total if total is not None else len(items),
+        "total": read_playlists.total,
         "next": None,
     }
+
+
+def last_playlist() -> dict[str, Any] | None:
+    """The playlist that played last, if it is still in the library."""
+    last = runtime.recent_playlists.last
+    return next((item for item in read_playlists.items if last and item.get("uri") == last), None)
+
+
+def may_change_order() -> bool:
+    """Firmware can look up a chosen row in the newest list, so rows must not move under the finger.
+
+    That is firmware which reports its display and does not say that it holds its own copy of an open list. Older
+    firmware always starts what it showed, by uri.
+    """
+    availability = runtime.broker.last_mqtt_availability
+    if not isinstance(availability, dict) or "display" not in availability or availability.get("holds_lists") is True:
+        return True
+    return runtime.broker.knob_display_state() != "active"
+
+
+def wanted_top() -> list[str]:
+    """The playlist that plays, and the two that played last before it."""
+    known = [item.get("uri") for item in read_playlists.items]
+    recent = runtime.recent_playlists
+    return ([recent.current] if recent.current in known else []) + list(recent.before(known))
+
+
+def recent_first(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    global playlist_uris
+    if may_change_order():
+        runtime.recent_playlists.set_top(wanted_top())
+    top = runtime.recent_playlists.top
+    places = {uri: place for place, uri in enumerate(top)}
+    ordered = sorted(items, key=lambda item: places.get(item.get("uri"), len(top)))
+    playlist_uris = [item.get("uri") or "" for item in ordered]
+    return ordered
+
+
+async def update_order() -> None:
+    """Send the list again when its order is out of date and may change. Asks Spotify nothing."""
+    if not read_playlists.items or not may_change_order() or wanted_top() == runtime.recent_playlists.top:
+        return
+    payload = playlists_payload(request_id=None, offset=0, limit=read_playlists.window)
+    await runtime.broker.publish_mqtt_retained("library/playlists", payload)
+    await scene.publish_scene(runtime.broker.current_state)
 
 
 def sort_playlist_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -91,7 +150,14 @@ async def build_full_playlists_payload(
     offset: int = 0,
     limit: int | None = None,
 ) -> dict[str, Any]:
-    compact = compact_playlists(await fetch_all_playlists(client))
+    await fetch_all_playlists(client)
+    return playlists_payload(request_id=request_id, offset=offset, limit=limit)
+
+
+def playlists_payload(*, request_id: str | None, offset: int, limit: int | None) -> dict[str, Any]:
+    items = recent_first(read_playlists.items)
+    compact = compact_playlists({"items": items, "limit": len(items), "offset": 0, "total": read_playlists.total})
+    marks = runtime.recent_playlists.before(playlist_uris)
     offset = max(0, offset)
     end = None if limit is None else offset + max(1, limit)
     window = compact.items[offset:end]
@@ -104,7 +170,10 @@ async def build_full_playlists_payload(
         "offset": offset,
         "limit": len(window),
         "next_offset": offset + len(window) if offset + len(window) < compact.total else None,
-        "items": [library_item_payload(item, offset + slot) for slot, item in enumerate(window)],
+        "items": [
+            library_item_payload(item, offset + slot) | ({"recent": marks[item.uri]} if item.uri in marks else {})
+            for slot, item in enumerate(window)
+        ],
     }
     return envelope(version=runtime.broker.version, payload=payload, hash_payload={k: v for k, v in payload.items() if k != "request_id"})
 
@@ -165,7 +234,7 @@ async def build_library_page_payload(
         playlist_name = await client.playlist_name(playlist_id)
         compact = as_played(compact_tracks(await client.playlist_tracks(playlist_id, limit=limit, offset=offset)))
         parent = {"id": playlist_id, "uri": parent_uri, "title": playlist_name or "Playlist"}
-        parent |= shown_names(playlist_name, key="display_name")
+        parent |= shown_names(playlist_name, key="display_name", playlist=True)
         return library_page_payload(
             version=runtime.broker.version,
             request_id=request_id,

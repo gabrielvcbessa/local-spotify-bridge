@@ -39,6 +39,8 @@ MQTT_KNOB_FEATURES = [
     "signed_ota",
     "scene",
     "clock",
+    "recent_playlists",
+    "play_last",
 ]
 # Only listed while COVER_PICTURES_ENABLED is on.
 COVER_PICTURES_FEATURE = "cover_pictures"
@@ -58,6 +60,7 @@ MQTT_KNOB_COMMANDS = [
     "save_current_track",
     "unsave_current_track",
     "play_library_item",
+    "play_last",
 ]
 
 MQTT_KNOB_REQUESTS = ["library_root", "library_page", "library_playlists", "devices", "refresh", "clock"]
@@ -264,7 +267,7 @@ def mqtt_control_state_payload(
             "id": context_parts["id"],
             "display_name": display_name,
             "fallback_name": state.album,
-        } | shown_names(display_name)
+        } | shown_names(display_name, playlist=context_parts["type"] == "playlist")
     payload: dict[str, Any] = {
         "playing": bool(state.is_playing) if state else False,
         "track_id": state.item_id if state else None,

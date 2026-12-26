@@ -165,6 +165,7 @@ class ConnectionBroker:
         self._background_tasks: set[asyncio.Future[None]] = set()
         self._mqtt_connect_hooks: list[Callable[[], Awaitable[None]]] = []
         self._mqtt_last_will: tuple[str, str] | None = None
+        self._playback_observer: Callable[[PlaybackSnapshot | None], None] | None = None
         self._display_active_handler: Callable[[], None] | None = None
         self._knob_used_since_availability = False
         self.last_mqtt_disconnect_monotonic: float | None = None
@@ -208,6 +209,10 @@ class ConnectionBroker:
 
     def set_mqtt_last_will(self, topic: str, payload: str) -> None:
         self._mqtt_last_will = (topic, payload)
+
+    def set_playback_observer(self, observer: Callable[[PlaybackSnapshot | None], None]) -> None:
+        """Called with each state from Spotify, also when nothing changed. It runs before the state is sent."""
+        self._playback_observer = observer
 
     def set_display_active_handler(self, handler: Callable[[], None]) -> None:
         self._display_active_handler = handler
@@ -493,6 +498,11 @@ class ConnectionBroker:
     async def publish_if_changed(self, new_state: PlaybackSnapshot | None, *, force: bool = False) -> bool:
         self.mark_spotify_success()
         self.mark_playback_check_succeeded()
+        if self._playback_observer is not None:
+            try:
+                self._playback_observer(new_state)
+            except Exception:
+                logger.exception("The playback observer failed")
         first_observation = not self._state_initialized
         track_changed = playback_track_changed(self.current_state, new_state)
         if new_state is not None:
@@ -840,7 +850,7 @@ class ConnectionBroker:
             command = json.loads(payload)
         except json.JSONDecodeError:
             return False
-        return isinstance(command, dict) and command.get("transfer") is True
+        return isinstance(command, dict) and (command.get("transfer") is True or command.get("type") == "play_last")
 
     async def _publish_unconfirmed_result(self, payload: str, reply: "_CommandReply", received_at: float) -> None:
         summary = mqtt_activity_payload_summary(payload)
