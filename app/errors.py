@@ -42,6 +42,14 @@ class DeviceNotSafeForControl(ValueError):
         self.readiness = {"risks": risks}
 
 
+class CommandRefused(RuntimeError):
+    """The bridge itself does not carry out a command, for a reason that the listener should know."""
+
+    def __init__(self, message: str, code: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
 class StartOutcomeUnclear(RuntimeError):
     """A start failed in a way the listener should know more about. The cause decides the code."""
 
@@ -54,6 +62,8 @@ def error_code_for_risks(risks: Any) -> str:
 def error_code_for_exception(exc: BaseException) -> str:
     if isinstance(exc, StartOutcomeUnclear) and exc.__cause__ is not None:
         return error_code_for_exception(exc.__cause__)
+    if isinstance(exc, CommandRefused):
+        return exc.code
     readiness = getattr(exc, "readiness", None)
     if isinstance(readiness, dict):
         return error_code_for_risks(readiness.get("risks"))

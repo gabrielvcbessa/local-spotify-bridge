@@ -850,7 +850,7 @@ class ConnectionBroker:
             command = json.loads(payload)
         except json.JSONDecodeError:
             return False
-        return isinstance(command, dict) and command.get("transfer") is True
+        return isinstance(command, dict) and (command.get("transfer") is True or command.get("type") == "play_last")
 
     async def _publish_unconfirmed_result(self, payload: str, reply: "_CommandReply", received_at: float) -> None:
         summary = mqtt_activity_payload_summary(payload)

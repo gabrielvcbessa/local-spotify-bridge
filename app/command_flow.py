@@ -9,9 +9,10 @@ import httpx
 
 from . import background, device_targets, knob_state, library_payloads, runtime, scene
 from .clock import clock_payload
-from .errors import FAILED, NOT_ALLOWED, DeviceNotSafeForControl, StartOutcomeUnclear, blames_device, error_envelope
+from .errors import FAILED, NOT_ALLOWED, SPOTIFY_BUSY, CommandRefused, DeviceNotSafeForControl, StartOutcomeUnclear, blames_device, error_envelope
 from .models import PlaybackSnapshot
 from .mqtt_commands import mqtt_command_policy, play_library_item_body, playback_body_from_mqtt
+from .recent_playlists import playing_playlist
 from .spotify import SpotifyClient
 from .store import TargetDevice
 
@@ -27,7 +28,7 @@ WATCH_STEP_SECONDS = 0.4
 
 
 def expected_playing_for_command(command_type: str, command: dict[str, Any] | None = None, *, currently_playing: bool | None = None) -> bool | None:
-    if command_type in {"play", "next", "previous", "select_source", "play_library_item"}:
+    if command_type in {"play", "next", "previous", "select_source", "play_library_item", "play_last"}:
         return True
     if command_type == "pause":
         return False
@@ -152,6 +153,45 @@ async def start_source(
         await move_and_start(play, refusal=exc)
     # Later commands without a device, volume above all, have to reach the speaker that plays now.
     runtime.store.set_target_device(TargetDevice(device_id=device_id))
+
+
+async def start_last(client: SpotifyClient, command: dict[str, Any]) -> dict[str, Any]:
+    """Start the last playlist in its room, and return the command as one for that source and speaker.
+
+    Spotify is asked first: other music must not be interrupted, and the session may still hold the place.
+    """
+    if device_targets.last_room() is None:
+        await device_targets.current_devices(client, refresh=True)
+    playlist, room = library_payloads.last_playlist(), device_targets.last_room()
+    if playlist is None:
+        raise CommandRefused("play_last: the last playlist is not in the library", FAILED)
+    if room is None:
+        raise DeviceNotSafeForControl("play_last", ["target_not_found"])
+    uri, device_id = playlist["uri"], room["id"]
+    if command.get("uri") not in (None, uri) or command.get("device_id") not in (None, device_id):
+        raise CommandRefused("play_last: another playlist or room was the last one", FAILED)
+
+    readable, state = await read_player(client)
+    if not readable:
+        raise CommandRefused("play_last: the player could not be read", SPOTIFY_BUSY)
+    if state is not None and state.is_playing:
+        raise CommandRefused("play_last: music already plays", NOT_ALLOWED)
+
+    source = {"uri": uri, "device_id": device_id, "transfer": True}
+    if state is not None and playing_playlist(state) == uri and state.item_uri:
+        place = {"context_uri": uri, "offset": {"uri": state.item_uri}, "position_ms": state.progress_ms or 0}
+        try:
+            # On the same speaker an empty body goes on exactly there, with the queue.
+            body = {} if state.device_id == device_id else place
+            await start_source(client, source, body, command_type="play_last", before=state)
+            return source
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code >= 500 or exc.response.status_code == 429 or blames_device(exc.response):
+                raise
+            # The song is no longer in the playlist, or the session cannot go on.
+    first = {"context_uri": uri, "offset": {"position": 0}, "position_ms": 0}
+    await start_source(client, source, first, command_type="play_last", before=state)
+    return source
 
 
 async def read_player(client: SpotifyClient) -> tuple[bool, PlaybackSnapshot | None]:
@@ -409,7 +449,7 @@ def command_state_convergence(
             return restarted, "track_restarted" if restarted else "track_unchanged"
         return None, "track_identity_unavailable"
 
-    if command_type in {"select_source", "play_library_item"}:
+    if command_type in {"select_source", "play_library_item", "play_last"}:
         if starts_on_other_device(command):
             # The old speaker may still play the wanted source, so the device has to match as well.
             if after.device_id != command.get("device_id"):
@@ -668,6 +708,9 @@ async def handle_mqtt_command(command: dict[str, Any]) -> dict[str, Any]:
             await runtime.spotify.remove_saved_track(track_id_from_command_or_state(command, runtime.broker.current_state))
         elif command_type == "play_library_item":
             await start_source(runtime.spotify, command, play_library_item_body(command), command_type=command_type, before=before_state)
+        elif command_type == "play_last":
+            # From here on it is the start of a named playlist in a named room.
+            command = await start_last(runtime.spotify, command)
         else:
             raise ValueError(f"Unsupported MQTT command type: {command_type}")
 
@@ -685,7 +728,7 @@ async def handle_mqtt_command(command: dict[str, Any]) -> dict[str, Any]:
             command_metadata=command_metadata,
         )
         device_refresh_ok: bool | None = None
-        combined_start = command_type in {"select_source", "play_library_item"} and starts_on_other_device(command)
+        combined_start = command_type in {"select_source", "play_library_item", "play_last"} and starts_on_other_device(command)
         if command_policy.refresh_devices or combined_start:
             device_refresh_ok = await knob_state.refresh_devices_after_successful_command(runtime.spotify)
         result = await refresh_until_command_converged(

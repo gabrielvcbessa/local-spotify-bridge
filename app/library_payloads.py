@@ -92,6 +92,12 @@ async def fetch_all_playlists(client: SpotifyClient) -> dict[str, Any]:
     }
 
 
+def last_playlist() -> dict[str, Any] | None:
+    """The playlist that played last, if it is still in the library."""
+    last = runtime.recent_playlists.last
+    return next((item for item in read_playlists.items if last and item.get("uri") == last), None)
+
+
 def may_change_order() -> bool:
     """Firmware can look up a chosen row in the newest list, so rows must not move under the finger.
 
