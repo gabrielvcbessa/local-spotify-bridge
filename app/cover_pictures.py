@@ -120,6 +120,9 @@ class CoverPictures:
         self._looking: set[str] = set()
         self._waiting: dict[str, asyncio.Future[None]] = {}
         self._working: str | None = None
+        # The download and drawing of `_working`. It is given up when the current song needs the turn.
+        self._work: asyncio.Task[tuple[SongPictures, bytes]] | None = None
+        self._current: str | None = None
         # The pictures of covers in work that are done already, and a future that ends with the next one.
         self._parts: dict[str, dict[str, Picture]] = {}
         self._next_part: dict[str, asyncio.Future[None]] = {}
@@ -148,17 +151,23 @@ class CoverPictures:
         for image_id, url in covers:
             self._remember_url(image_id, url)
         self._shown = list(dict.fromkeys(image_id for image_id, _ in covers))
-        # A newer state replaces what an older one still waits for. The cover in work is finished.
+        self._current = state.album_art_id if state is not None else None
+        # A newer state replaces what an older one still waits for. The cover in work is finished, unless the
+        # current song needs the turn.
         for image_id in self._ahead_only - set(self._shown) - {self._working}:
-            # Forgotten at once, so the same cover can be started again before this task has ended.
-            self._tasks.pop(image_id).cancel()
-            self._looking.discard(image_id)
-            self._ahead_only.discard(image_id)
+            self._forget(image_id)
         for image_id in set(self._retries) - set(self._shown):
             self._retries.pop(image_id).cancel()
             self._failures_in_a_row.pop(image_id, None)
         for image_id in self._shown:
             self._make_ahead(image_id)
+
+    def _forget(self, image_id: str) -> None:
+        """At once, so the same cover can be started again before this task has ended."""
+        self._tasks.pop(image_id).cancel()
+        self._looking.discard(image_id)
+        self._ahead_only.discard(image_id)
+        self._parts.pop(image_id, None)
 
     def _make_ahead(self, image_id: str) -> None:
         if image_id in self._memory or image_id in self._tasks:
@@ -271,12 +280,30 @@ class CoverPictures:
         return song
 
     async def _make_in_turn(self, image_id: str) -> SongPictures:
+        while (made := await self._make_at_turn(image_id)) is None:
+            pass  # It made room for the current song, and waits again.
+        song, data = made
+        try:
+            await asyncio.to_thread(self._write, image_id, data)
+        except OSError as exc:
+            logger.warning("Could not store the pictures of a cover: %s", exc)
+        return song
+
+    async def _make_at_turn(self, image_id: str) -> tuple[SongPictures, bytes] | None:
         turn = self._waiting[image_id] = asyncio.get_running_loop().create_future()
         self._looking.discard(image_id)
         self._give_turn()
         try:
             await turn
-            return await self._make(image_id)
+            work = self._work = asyncio.create_task(self._make(image_id))
+            self._give_turn()  # The current song may have come since.
+            # Cancelled is either this task, which wait() raises, or only the work.
+            try:
+                await asyncio.wait({work})
+            finally:
+                self._work = None
+                work.cancel()
+            return None if work.cancelled() else work.result()
         finally:
             if self._waiting.get(image_id) is turn:
                 del self._waiting[image_id]
@@ -288,8 +315,16 @@ class CoverPictures:
         return self._shown.index(image_id) if image_id in self._shown else len(self._shown)
 
     def _give_turn(self) -> None:
-        """The songs of the knob go first, in their order, then the others in the order they came."""
+        """The songs of the knob go first, in their order, then the others in the order they came.
+
+        The current song does not even wait for the cover in work, which is then made again later.
+        """
         if self._working is not None:
+            if self._current in self._waiting and self._working != self._current and self._work is not None:
+                if self._working in self._ahead_only - set(self._shown):
+                    self._forget(self._working)
+                else:
+                    self._work.cancel()
             return
         # A cancelled song stays here until its own task runs again. It must not get the turn.
         self._waiting = {image_id: turn for image_id, turn in self._waiting.items() if not turn.done()}
@@ -301,7 +336,7 @@ class CoverPictures:
         self._working = first
         self._waiting.pop(first).set_result(None)
 
-    async def _make(self, image_id: str) -> SongPictures:
+    async def _make(self, image_id: str) -> tuple[SongPictures, bytes]:
         self._worker.warm()  # It can start while the cover is on its way.
         url = self._urls.get(image_id) or f"https://i.scdn.co/image/{image_id}"
         try:
@@ -317,14 +352,9 @@ class CoverPictures:
         )
         self.last_seconds = round(self._clock() - started, 2)
         try:
-            song = SongPictures(image_id, *read_bundle(data))
+            return SongPictures(image_id, *read_bundle(data)), data
         except BadBundle as exc:
             raise PicturesUnavailable("The pictures could not be made from this cover.") from exc
-        try:
-            await asyncio.to_thread(self._write, image_id, data)
-        except OSError as exc:
-            logger.warning("Could not store the pictures of a cover: %s", exc)
-        return song
 
     async def _tell(self, image_id: str) -> None:
         if self._ready_handler is None:

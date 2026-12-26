@@ -113,7 +113,63 @@ async def test_a_new_state_replaces_the_waiting_covers(bench):
     await until(lambda: bench.made)
     bench.pictures.prepare(song(FOUR, ONE))
     await ahead(bench)
-    assert [url[-40:] for url in bench.fetched] == [ONE, FOUR]
+    # The new song did not wait for the cover in work, which was then made again. TWO and THREE never were.
+    assert [url[-40:] for url in bench.fetched] == [ONE, FOUR, ONE]
+
+
+async def test_the_current_song_does_not_wait_for_a_neighbour(bench):
+    bench.pictures.prepare(song(ONE, TWO))
+    await bench.pictures.get(ONE)
+    bench.slow = asyncio.Event()
+    neighbour = asyncio.create_task(bench.pictures.get(TWO))  # Somebody waits for this one.
+    await until(lambda: bench.made == 2)
+
+    bench.pictures.prepare(song(THREE, TWO))
+    assert await asyncio.wait_for(bench.pictures.picture(THREE, "full"), 2)
+    bench.slow.set()
+    assert (await neighbour).image_id == TWO
+    assert [url[-40:] for url in bench.fetched] == [ONE, TWO, THREE, TWO]
+    assert bench.pictures.state_of(THREE) == "ready"
+
+
+async def test_a_song_that_becomes_the_current_one_is_not_started_again(bench):
+    bench.pictures.prepare(song(ONE, TWO))
+    await bench.pictures.get(ONE)
+    await until(lambda: bench.made == 2)
+    bench.pictures.prepare(song(TWO, THREE, ONE))
+    await ahead(bench)
+    assert [url[-40:] for url in bench.fetched] == [ONE, TWO, THREE]
+
+
+async def test_the_current_song_does_not_wait_for_a_slow_download(bench, monkeypatch):
+    fetch, stuck = bench.fetch, asyncio.Event()
+
+    async def slow(url):
+        data = await fetch(url)
+        if url.endswith(ONE):
+            await stuck.wait()
+        return data
+
+    monkeypatch.setattr(bench.pictures, "_fetch", slow)
+    bench.pictures.prepare(song(ONE))
+    await until(lambda: bench.fetched)
+    bench.pictures.prepare(song(TWO))
+    assert (await asyncio.wait_for(bench.pictures.get(TWO), 2)).image_id == TWO
+    await ahead(bench)
+    assert [url[-40:] for url in bench.fetched] == [ONE, TWO]  # ONE is no neighbour any more.
+    assert bench.pictures._parts == {}
+
+
+async def test_many_changes_in_a_row_end_with_the_last_song(bench):
+    ids = [f"{number:040d}" for number in range(12)]
+    for number, image_id in enumerate(ids):
+        around = ids[number - 1] if number else None
+        bench.pictures.prepare(song(image_id, ids[(number + 1) % 12], around))
+        await asyncio.sleep(0.004 * (number % 4))
+    assert (await asyncio.wait_for(bench.pictures.get(ids[-1]), 2)).image_id == ids[-1]
+    await ahead(bench)
+    assert all(bench.pictures.state_of(image_id) == "ready" for image_id in (ids[-1], ids[-2], ids[0]))
+    assert (bench.pictures._working, bench.pictures._waiting, bench.pictures._parts) == (None, {}, {})
 
 
 async def test_requests_at_the_same_time_share_the_work(bench):
