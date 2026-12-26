@@ -7,6 +7,7 @@ from .knob_mqtt import envelope, library_item_payload, library_page_payload, lib
 from .models import CompactPage
 from .mqtt_commands import playlist_id_from_uri
 from .spotify import SpotifyClient, compact_playlists, compact_recent_tracks, compact_tracks
+from .tidy_names import shown_names
 
 
 # The order of all playlists, as last read. It gives the playing one its number in the list.
@@ -164,6 +165,7 @@ async def build_library_page_payload(
         playlist_name = await client.playlist_name(playlist_id)
         compact = as_played(compact_tracks(await client.playlist_tracks(playlist_id, limit=limit, offset=offset)))
         parent = {"id": playlist_id, "uri": parent_uri, "title": playlist_name or "Playlist"}
+        parent |= shown_names(playlist_name, key="display_name")
         return library_page_payload(
             version=runtime.broker.version,
             request_id=request_id,

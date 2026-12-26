@@ -5,6 +5,7 @@ from .context_cache import playback_context_parts
 from .knob_mqtt import envelope
 from .mqtt_commands import MQTT_READY_TARGET_GUARDED_COMMANDS
 from .models import PlaybackSnapshot
+from .tidy_names import shown_names
 
 
 MQTT_KNOB_PROTOCOL_NAME = "rotary-mqtt-knob"
@@ -263,7 +264,7 @@ def mqtt_control_state_payload(
             "id": context_parts["id"],
             "display_name": display_name,
             "fallback_name": state.album,
-        }
+        } | shown_names(display_name)
     payload: dict[str, Any] = {
         "playing": bool(state.is_playing) if state else False,
         "track_id": state.item_id if state else None,
@@ -284,5 +285,5 @@ def mqtt_control_state_payload(
         "context": context,
         "shuffle": state.shuffle_state if state else None,
         "repeat": state.repeat_state if state else None,
-    }
+    } | (shown_names(state.title, state.artists) if state else {})
     return envelope(version=version, payload=payload)

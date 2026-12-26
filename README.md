@@ -778,6 +778,16 @@ Firmware behavior:
 - Use `context.display_name` for UI text. The server resolves playlist names when possible and falls
   back to album name for non-playlist or unresolved contexts.
 
+- A name in capitals comes a second time, written calmly: `display_title` and `display_artist` in `track`,
+  `next_track`, `previous_track` and at the top of `control_state`; `display_title` in `context`; `display_name`
+  for playlists and songs in library lists (songs also `display_artist`), and for the playlist a page belongs to.
+  These fields are there **only when they differ**: without one, show the real name. The real names stay as Spotify
+  sends them, and only they belong in commands and comparisons. `scene` has no such names.
+  - Only a part in capitals changes; parts end at " - ", brackets and "/". `Noite - AO VIVO` gives `Noite - Ao Vivo`.
+  - Capitals stay for known abbreviations (`MC`, `DJ`, `MTG`, `BH`, `DNA`), words without a vowel, words with a
+    digit, initials with dots and Roman numerals. So `HUMBLE.` gives `Humble.`, and `DNA.` stays.
+  - An artist of one word stays (`ANAVITÓRIA`), also after "feat."; longer ones change (`MC HARIEL`, `MC Hariel`).
+
 #### Going Back
 
 A change to the last song of the history is a step back; every other change in the same playlist or album adds
