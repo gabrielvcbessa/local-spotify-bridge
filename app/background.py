@@ -115,6 +115,7 @@ async def lifespan(_: FastAPI):
     runtime.broker.set_mqtt_request_handler(command_flow.handle_mqtt_request)
     runtime.broker.add_mqtt_topic_handler(runtime.settings.effective_speaker_suggestion_topic, handle_speaker_suggestion)
     runtime.broker.add_mqtt_connect_hook(artwork.clear_unused_mqtt_art)
+    runtime.broker.set_older_tracks_loader(runtime.spotify.older_tracks)
     runtime.cover_pictures.set_ready_handler(scene.pictures_changed)
     home_assistant.register()
     warn_if_open(runtime.settings)

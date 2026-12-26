@@ -10,6 +10,7 @@ import httpx
 from .config import Settings
 from .image_fetch import fetch_image
 from .models import CompactLibraryItem, CompactPage, PlaybackSnapshot
+from .play_history import HISTORY_LIMIT, older_tracks
 from .rate_limit import SpotifyRateLimiter
 from .store import RuntimeStore, TargetDevice
 from .telemetry import telemetry
@@ -258,7 +259,7 @@ class SpotifyClient:
         if state.item_id:
             state.item_saved = await self.track_is_saved(state.item_id)
         if self._settings.spotify_preload_next_enabled:
-            state.next_track = await self.next_queue_track()
+            state.next_track = await self.next_queue_track(state)
         return state
 
     async def playback_state(self) -> PlaybackSnapshot | None:
@@ -269,12 +270,19 @@ class SpotifyClient:
     async def queue(self) -> Any:
         return await self.request("GET", "/me/player/queue")
 
-    async def next_queue_track(self) -> dict[str, Any] | None:
+    async def next_queue_track(self, state: PlaybackSnapshot | None = None) -> dict[str, Any] | None:
+        """With `state`, a queue that still belongs to another song counts only as far as it fits."""
         try:
             payload = await self.queue()
         except httpx.HTTPStatusError:
             return None
         queue = payload.get("queue", []) if isinstance(payload, dict) else []
+        playing = payload.get("currently_playing") if isinstance(payload, dict) else None
+        if state is not None and state.item_id and isinstance(playing, dict) and playing.get("id"):
+            # The same song can have another id in another country, but not another name.
+            if playing["id"] != state.item_id and playing.get("name") != state.title:
+                ids = [item.get("id") if isinstance(item, dict) else None for item in queue]
+                queue = queue[ids.index(state.item_id) + 1 :] if state.item_id in ids else []
         for item in queue:
             preview = compact_track_preview(item)
             if preview is not None:
@@ -443,6 +451,11 @@ class SpotifyClient:
 
     async def recently_played_tracks(self, limit: int = 50) -> Any:
         return await self.request("GET", "/me/player/recently-played", params={"limit": limit})
+
+    async def older_tracks(self, state: PlaybackSnapshot) -> list[dict[str, Any]]:
+        """The songs before this one in the same playlist or album, oldest first."""
+        payload = await self.recently_played_tracks(limit=HISTORY_LIMIT)
+        return older_tracks(payload, state, compact_track_preview)
 
     async def fetch_image(self, url: str) -> bytes:
         return await fetch_image(self._http, url, self._settings.image_allowed_host_list)

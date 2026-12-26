@@ -54,6 +54,7 @@ playlist-read-private
 playlist-read-collaborative
 user-library-read
 user-library-modify
+user-read-recently-played   # optional: the recent songs, and going back after a restart
 ```
 
 ## Access Key
@@ -759,12 +760,34 @@ Firmware behavior:
 - If `device.volume_control_supported` is `false`, do not send volume commands.
 - `next_track` is optional advisory preload data from Spotify's queue endpoint. It may be `null` and
   should not be treated as a promise that the next command will play that exact track.
-- `previous_track` is optional advisory history for knob-side image caching. It is only kept after a
-  forward transition caused by `next` or a song reaching the end, and only when the bridge can confirm
-  the previous/current tracks are in the same playlist or album and the current track matches the
-  previous snapshot's `next_track`. Otherwise it is `null`.
+- `previous_track` is the song before this one, to show on the way back. Spotify does not tell it, so the bridge
+  remembers the last 20 songs of the same playlist or album; see [Going Back](#going-back). It is advisory, never
+  the current song, and `null` when the bridge knows none.
+- After a step back, `next_track` is the song just left, until Spotify's queue says what really comes next.
 - Use `context.display_name` for UI text. The server resolves playlist names when possible and falls
   back to album name for non-playlist or unresolved contexts.
+
+#### Going Back
+
+A change to the last song of the history is a step back; every other change in the same playlist or album adds
+the song that was left. A new playlist or album starts a new history. After a restart, the bridge asks once for
+the recently played songs and takes those of the present playlist or album. This needs the scope
+`user-read-recently-played`; without it, the history fills again with the next songs.
+
+The guess can be wrong. After a song was picked by hand, Spotify goes back in the order of the playlist, and
+after shuffle was switched, in a new order. A song from the queue is not a step on Spotify's way back either. The
+state then shows the song that really plays, and the history starts again from there.
+
+Spotify's `previous` can also start the same song again: some speakers do this when the song has played for more
+than about three seconds. The knob sees which it was in the `command_result`:
+
+| `confirmation_reason` | What happened |
+| --- | --- |
+| `track_changed` | Another song plays; `observed_track_id` names it |
+| `track_restarted` | The same song plays from its beginning; `previous_track` stays |
+| `track_unchanged` | Neither was seen in time; `ok` is `false` |
+
+The song in the retained `state` is right in all three cases.
 
 Playlist context names are cached by playlist id for 24 hours. If the name is not cached, the snapshot
 returns immediately with `display_name` set to `fallback_name` and triggers a resolve when possible.

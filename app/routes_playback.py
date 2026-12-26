@@ -305,6 +305,7 @@ async def previous_track(
 ):
     try:
         await client.previous_track(device_id=await device_targets.rest_live_control_device_id(client, device_id, command_type="previous"))
+        runtime.broker.mark_back_transition_expected()
         await knob_state.publish_mqtt_status(command_type="previous", command_ok=True)
         await knob_state.publish_rest_command_refresh_status(
             client,
