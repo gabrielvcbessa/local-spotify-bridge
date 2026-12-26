@@ -8,6 +8,7 @@ from urllib.parse import urlencode
 import httpx
 
 from .config import Settings
+from .editions import same_recording
 from .image_fetch import fetch_image
 from .models import CompactLibraryItem, CompactPage, PlaybackSnapshot
 from .play_history import HISTORY_LIMIT, older_tracks
@@ -249,6 +250,8 @@ class SpotifyClient:
             return "commands"
         if path == "/me/player" or path == "/me/player/queue":
             return "playback"
+        if path.startswith("/tracks/"):
+            return "tracks"  # An extra. Its limit must not hold up the requests for the playback.
         return "other"
 
     async def current_playback(self) -> PlaybackSnapshot | None:
@@ -279,15 +282,34 @@ class SpotifyClient:
         queue = payload.get("queue", []) if isinstance(payload, dict) else []
         playing = payload.get("currently_playing") if isinstance(payload, dict) else None
         if state is not None and state.item_id and isinstance(playing, dict) and playing.get("id"):
-            # The same song can have another id in another country, but not another name.
-            if playing["id"] != state.item_id and playing.get("name") != state.title:
-                ids = [item.get("id") if isinstance(item, dict) else None for item in queue]
-                queue = queue[ids.index(state.item_id) + 1 :] if state.item_id in ids else []
+            # The queue can name another edition of the same song, with another id.
+            song = {"title": state.title, "artists": state.artists, "duration_ms": state.duration_ms}
+
+            def is_playing(item: Any) -> bool:
+                if not isinstance(item, dict):
+                    return False
+                return item.get("id") == state.item_id or same_recording(compact_track_preview(item) or {}, song)
+
+            if not is_playing(playing) and playing.get("name") != state.title:
+                place = next((n for n, item in enumerate(queue) if is_playing(item)), None)
+                queue = [] if place is None else queue[place + 1 :]
         for item in queue:
             preview = compact_track_preview(item)
             if preview is not None:
                 return preview
         return None
+
+    def may_ask_extras(self) -> bool:
+        """No request that the bridge can do without while Spotify wants a pause from any of them."""
+        return all(limiter.wait_seconds() <= 0 for limiter in self._rate_limiters.values())
+
+    async def playable_track(self, track_id: str) -> dict[str, Any] | None:
+        """The edition of this song that plays in the country of the account, in the form of `next_track`."""
+        payload = await self.request("GET", f"/tracks/{track_id}", params={"market": "from_token"})
+        track = compact_track_preview(payload)
+        if track is None or not track["id"]:
+            return None
+        return track | {"album_uri": (payload.get("album") or {}).get("uri")}
 
     async def play(self, body: dict[str, Any] | None = None, device_id: str | None = None) -> None:
         params = {"device_id": device_id} if device_id else None

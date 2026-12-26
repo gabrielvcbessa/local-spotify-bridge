@@ -9,6 +9,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
+from .editions import same_recording
 from .models import PlaybackSnapshot
 
 
@@ -51,7 +52,7 @@ class PlayHistory:
         if old is None:
             self._restart(state)
             return
-        if not playback_track_changed(old, state):
+        if not self._another_song(old, state):
             if playback_context(state)["uri"] is None and playback_context(old)["uri"] is not None:
                 return  # Spotify leaves the context out now and then.
             if playback_context(state)["uri"] != playback_context(old)["uri"]:
@@ -63,7 +64,7 @@ class PlayHistory:
             return
 
         is_next = any(track is not None and is_track(track, state) for track in (self._next, self._last_left()))
-        depth = next((n for n, track in enumerate(reversed(self._past)) if is_track(track, state)), None)
+        depth = self._depth(state)
         if not same_playback_scope(old, state) and not _same_queue_without_context(old, state, is_next, depth):
             self._restart(state)
             return
@@ -76,6 +77,20 @@ class PlayHistory:
         else:
             self._step_forward(state)
         self._current, self._next = state, state.next_track
+
+    def _another_song(self, old: PlaybackSnapshot, state: PlaybackSnapshot) -> bool:
+        """Another edition of the same song is no other song, unless it stands in the list after it."""
+        if not playback_track_changed(old, state):
+            return False
+        listed = self._next is not None and _is_same_id(self._next, state)
+        return listed or not _is_current(track_preview_from_snapshot(old) or {}, state)
+
+    def _depth(self, state: PlaybackSnapshot) -> int | None:
+        for matches in (_is_same_id, is_track):
+            for depth, track in enumerate(reversed(self._past)):
+                if matches(track, state):
+                    return depth
+        return None
 
     def _went_back(
         self, old: PlaybackSnapshot, is_next: bool, depth: int | None, *, forward: bool, back: bool
@@ -123,7 +138,7 @@ class PlayHistory:
         def add(tracks: list[Track]) -> bool:
             if session != self._session:
                 return False
-            while tracks and first is not None and tracks[-1].get("uri") == first["uri"]:
+            while tracks and first is not None and _is_same_song(tracks[-1], first):
                 tracks = tracks[:-1]
             self._past = [*tracks, *self._past][-HISTORY_LIMIT:]
             return bool(tracks)
@@ -159,12 +174,22 @@ def older_tracks(payload: Any, state: PlaybackSnapshot, preview: Callable[[Any],
             break
         album = item["track"].get("album") or {}
         track |= {"context_type": context["type"], "context_uri": context["uri"], "album_uri": album.get("uri")}
-        if not tracks or tracks[-1]["uri"] != track["uri"]:
+        if not tracks or not _is_same_song(tracks[-1], track):
             tracks.append(track)
     return tracks[::-1]
 
 
 def is_track(track: Track, state: PlaybackSnapshot) -> bool:
+    """Whether this song plays, in this edition or in another one."""
+    playing = {"title": state.title, "artists": state.artists, "duration_ms": state.duration_ms}
+    return _is_same_id(track, state) or same_recording(track, playing)
+
+
+def _is_same_song(one: Track, other: Track) -> bool:
+    return bool(one.get("uri") and one["uri"] == other.get("uri")) or same_recording(one, other)
+
+
+def _is_same_id(track: Track, state: PlaybackSnapshot) -> bool:
     if track.get("id") and state.item_id:
         return track["id"] == state.item_id
     return bool(track.get("uri") and track["uri"] == state.item_uri)

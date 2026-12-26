@@ -766,6 +766,11 @@ Firmware behavior:
 - If `device.volume_control_supported` is `false`, do not send volume commands.
 - `next_track` is optional advisory preload data from Spotify's queue endpoint. It may be `null` and
   should not be treated as a promise that the next command will play that exact track.
+- The queue can name another edition of a song than the one Spotify plays, with another id and cover. The bridge
+  asks once for each new next song (`GET /tracks/{id}` with a market), not while Spotify limits requests, and
+  remembers the last 500 answers and what really played. `next_track` can therefore change shortly after a new
+  song. Library lists get the title and cover of the played edition and keep their own `id` and `uri`, with which
+  they must be started. Two editions of a recording count as one song for `previous_track`.
 - `previous_track` is the song before this one, to show on the way back. Spotify does not tell it, so the bridge
   remembers the last 20 songs of the same playlist or album; see [Going Back](#going-back). It is advisory, never
   the current song, and `null` when the bridge knows none.

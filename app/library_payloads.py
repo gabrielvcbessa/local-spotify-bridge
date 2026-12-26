@@ -4,6 +4,7 @@ from typing import Any
 
 from . import device_targets, runtime, scene
 from .knob_mqtt import envelope, library_item_payload, library_page_payload, library_root_payload
+from .models import CompactPage
 from .mqtt_commands import playlist_id_from_uri
 from .spotify import SpotifyClient, compact_playlists, compact_recent_tracks, compact_tracks
 
@@ -107,6 +108,10 @@ async def build_full_playlists_payload(
     return envelope(version=runtime.broker.version, payload=payload, hash_payload={k: v for k, v in payload.items() if k != "request_id"})
 
 
+def as_played(page: CompactPage) -> CompactPage:
+    return runtime.broker.editions.dress(page)
+
+
 async def build_library_page_payload(
     client: SpotifyClient,
     *,
@@ -129,7 +134,7 @@ async def build_library_page_payload(
         )
 
     if kind == "saved_tracks":
-        compact = compact_tracks(await client.saved_tracks(limit=limit, offset=offset))
+        compact = as_played(compact_tracks(await client.saved_tracks(limit=limit, offset=offset)))
         return library_page_payload(
             version=runtime.broker.version,
             request_id=request_id,
@@ -140,7 +145,9 @@ async def build_library_page_payload(
         )
 
     if kind == "recent_tracks":
-        compact = compact_recent_tracks(await client.recently_played_tracks(limit=50), limit=limit, offset=offset)
+        compact = as_played(
+            compact_recent_tracks(await client.recently_played_tracks(limit=50), limit=limit, offset=offset)
+        )
         return library_page_payload(
             version=runtime.broker.version,
             request_id=request_id,
@@ -155,7 +162,7 @@ async def build_library_page_payload(
         if not playlist_id:
             raise ValueError("playlist_tracks requires parent_uri spotify:playlist:{id}.")
         playlist_name = await client.playlist_name(playlist_id)
-        compact = compact_tracks(await client.playlist_tracks(playlist_id, limit=limit, offset=offset))
+        compact = as_played(compact_tracks(await client.playlist_tracks(playlist_id, limit=limit, offset=offset)))
         parent = {"id": playlist_id, "uri": parent_uri, "title": playlist_name or "Playlist"}
         return library_page_payload(
             version=runtime.broker.version,

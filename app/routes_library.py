@@ -5,6 +5,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, Query
 
 from . import command_flow, device_targets, knob_state, library_payloads, runtime
+from .library_payloads import as_played
 from .security import require_api_key
 from .spotify import SpotifyClient, compact_playlists, compact_recent_tracks, compact_tracks
 
@@ -67,7 +68,7 @@ async def compact_playlist_tracks(
 ):
     try:
         payload = await client.playlist_tracks(playlist_id, limit=limit, offset=offset)
-        return compact_tracks(payload).model_dump(mode="json")
+        return as_played(compact_tracks(payload)).model_dump(mode="json")
     except Exception as exc:
         raise runtime.translate_spotify_error(exc) from exc
 
@@ -91,7 +92,7 @@ async def compact_saved_tracks(
     client: Annotated[SpotifyClient, Depends(runtime.spotify_client)] = runtime.spotify,
 ):
     try:
-        return compact_tracks(await client.saved_tracks(limit=limit, offset=offset)).model_dump(mode="json")
+        return as_played(compact_tracks(await client.saved_tracks(limit=limit, offset=offset))).model_dump(mode="json")
     except Exception as exc:
         raise runtime.translate_spotify_error(exc) from exc
 
@@ -114,7 +115,8 @@ async def compact_recent_library_tracks(
     client: Annotated[SpotifyClient, Depends(runtime.spotify_client)] = runtime.spotify,
 ):
     try:
-        return compact_recent_tracks(await client.recently_played_tracks(limit=50), limit=limit, offset=offset).model_dump(mode="json")
+        page = compact_recent_tracks(await client.recently_played_tracks(limit=50), limit=limit, offset=offset)
+        return as_played(page).model_dump(mode="json")
     except Exception as exc:
         raise runtime.translate_spotify_error(exc) from exc
 
