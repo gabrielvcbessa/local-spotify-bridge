@@ -622,9 +622,11 @@ The JPEGs are baseline. `light`, `glow` and `full` have full colour resolution, 
 drawing in the mean of 8 x 8 pixels, so a 4 x 4 ordered dither to RGB565 shows no bands. Next to the edge of
 the light a few black pixels can decode to values up to 4.
 
-One process with low priority does the drawing, one cover at a time; it is stopped after
-`COVER_PICTURES_TIMEOUT_SECONDS`. Results stay in `cover-pictures/` next to `DATA_PATH`, up to
-`COVER_PICTURES_CACHE_MAX_BYTES`, and the least recently used go first. `/health.cover_pictures` shows the state.
+One process with low priority does the drawing, one cover at a time. It stays for the next cover (about 60 MB),
+and is ended after 15 minutes without one. A cover that takes longer than `COVER_PICTURES_TIMEOUT_SECONDS` ends it
+too; so do 500 covers or more than 256 MB, and the next cover starts a new one. Results stay in `cover-pictures/` next to `DATA_PATH`, up to
+`COVER_PICTURES_CACHE_MAX_BYTES`, and the least recently used go first. `/health.cover_pictures` shows the state;
+`last_seconds` is the time for the last cover without its download, and `worker` tells about the process.
 
 The drawing is in `app/cover_light.py` alone. To replace it, keep `make_light(cover, face=None)`, `TILE` and
 `RECIPE_VERSION`; a new version makes every picture again. The constant `TILE` is the side of the tile and part

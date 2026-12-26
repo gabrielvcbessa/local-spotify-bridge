@@ -1,14 +1,12 @@
 """The pictures of a song for the knob: made ahead, kept on disk, handed out by image id.
 
 One file per cover and recipe holds all its pictures. The work happens in app/cover_worker.py, one cover
-at a time, in a process that is stopped when it takes too long.
+at a time, in the process of app/cover_process.py.
 """
 
 import asyncio
 import logging
-import os
 import re
-import sys
 import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
@@ -18,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import Settings
+from .cover_process import CoverProcess, PicturesUnavailable
 from .cover_worker import RECIPE_VERSION, BadBundle, read_bundle
 from .image_fetch import ImageNotAllowed, ImageUnavailable
 from .models import PlaybackSnapshot
@@ -31,14 +30,6 @@ RETRY_AFTER_SECONDS = 60.0
 RETRY_MAX_SECONDS = 900.0
 MAX_WAITING = 8
 KNOWN_URLS = 200
-
-
-class PicturesUnavailable(RuntimeError):
-    """There are no pictures for this cover. The message is safe to show."""
-
-    def __init__(self, message: str, *, status_code: int = 502) -> None:
-        super().__init__(message)
-        self.status_code = status_code
 
 
 @dataclass(frozen=True)
@@ -98,45 +89,18 @@ def _cover(image_id: Any, url: Any) -> tuple[str, str] | None:
     return image_id, url
 
 
-async def run_worker(raw: bytes, timeout_seconds: float) -> bytes:
-    environment = {key: os.environ[key] for key in ("PATH", "LANG", "PYTHONPATH") if key in os.environ}
-    process = await asyncio.create_subprocess_exec(
-        sys.executable,
-        "-m",
-        "app.cover_worker",
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        cwd=Path(__file__).resolve().parents[1],
-        env=environment | {"PYTHONDONTWRITEBYTECODE": "1"},
-    )
-    try:
-        async with asyncio.timeout(timeout_seconds):
-            output, errors = await process.communicate(raw)
-    except TimeoutError:
-        raise PicturesUnavailable("Making the pictures took too long.", status_code=503) from None
-    finally:
-        if process.returncode is None:
-            process.kill()
-            await process.wait()
-    if process.returncode != 0:
-        logger.warning("The cover worker failed: %s", errors.decode(errors="replace").strip()[-300:])
-        raise PicturesUnavailable("The pictures could not be made from this cover.")
-    return output
-
-
 class CoverPictures:
     def __init__(
         self,
         settings: Settings,
         fetch: Callable[[str], Awaitable[bytes]],
         *,
-        worker: Callable[[bytes, float], Awaitable[bytes]] = run_worker,
+        worker: CoverProcess | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._settings = settings
         self._fetch = fetch
-        self._worker = worker
+        self._worker = worker or CoverProcess()
         self._clock = clock
         self._root = Path(settings.data_path).parent / "cover-pictures"
         self._memory: OrderedDict[str, SongPictures] = OrderedDict()
@@ -308,6 +272,7 @@ class CoverPictures:
         self._waiting.pop(first).set_result(None)
 
     async def _make(self, image_id: str) -> SongPictures:
+        self._worker.warm()  # It can start while the cover is on its way.
         url = self._urls.get(image_id) or f"https://i.scdn.co/image/{image_id}"
         try:
             raw = await self._fetch(url)
@@ -315,7 +280,7 @@ class CoverPictures:
             missing = getattr(exc, "status_code", None) == 404
             raise PicturesUnavailable(str(exc), status_code=404 if missing else 502) from exc
         started = self._clock()
-        data = await self._worker(raw, self._settings.cover_pictures_timeout_seconds)
+        data = await self._worker.draw(raw, self._settings.cover_pictures_timeout_seconds, lambda *_: None)
         self.last_seconds = round(self._clock() - started, 2)
         try:
             song = SongPictures(image_id, *read_bundle(data))
@@ -344,6 +309,7 @@ class CoverPictures:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        await self._worker.stop()
 
     def _remember_url(self, image_id: str, url: str) -> None:
         self._urls[image_id] = url
@@ -424,5 +390,10 @@ class CoverPictures:
             "bytes": sum(sizes),
             "max_bytes": self._settings.cover_pictures_cache_max_bytes,
             "last_seconds": self.last_seconds,
+            "worker": {
+                "running": self._worker.running,
+                "starts": self._worker.starts,
+                "peak_mb": self._worker.peak_megabytes,
+            },
             "recent_failures": len(self._failed),
         }

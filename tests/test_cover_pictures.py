@@ -1,6 +1,5 @@
 import asyncio
 import io
-import time
 from pathlib import Path
 
 import pytest
@@ -11,7 +10,8 @@ from app import cover_pictures as module
 from app import main, runtime
 from app.config import Settings
 from app.cover_light import TILE
-from app.cover_pictures import CoverPictures, PicturesUnavailable, run_worker
+from app.cover_pictures import CoverPictures, PicturesUnavailable
+from app.cover_process import CoverProcess
 from app.cover_worker import RECIPE_VERSION, make_bundle, read_bundle
 from app.image_fetch import ImageUnavailable
 from app.models import PlaybackSnapshot
@@ -39,7 +39,7 @@ class Bench:
         self.restart()
 
     def restart(self):
-        self.pictures = CoverPictures(self.settings, self.fetch, worker=self.work, clock=lambda: self.now)
+        self.pictures = CoverPictures(self.settings, self.fetch, worker=self, clock=lambda: self.now)
 
     async def fetch(self, url):
         self.fetched.append(url)
@@ -47,7 +47,16 @@ class Bench:
             raise self.fetch_error
         return b"cover"
 
-    async def work(self, raw, timeout):
+    # What the pictures use of CoverProcess.
+    running, starts, peak_megabytes = True, 1, 50
+
+    def warm(self):
+        pass
+
+    async def stop(self):
+        pass
+
+    async def draw(self, raw, timeout, show):
         self.made += 1
         await asyncio.sleep(0.01)
         return await self.worker(raw, timeout) if self.worker else BUNDLE
@@ -75,50 +84,6 @@ async def ahead(bench):
     while bench.pictures._tasks:
         await asyncio.wait(list(bench.pictures._tasks.values()))
         await asyncio.sleep(0)
-
-
-async def test_the_real_worker_makes_the_same_pictures_in_a_process():
-    raw = jpeg(synthetic_covers.disc)
-    ticks = 0
-
-    async def tick():
-        nonlocal ticks
-        while True:
-            await asyncio.sleep(0.01)
-            ticks += 1
-
-    ticking = asyncio.create_task(tick())
-    data = await run_worker(raw, 30)
-    ticking.cancel()
-
-    assert data == make_bundle(raw)
-    assert ticks >= 5  # The event loop went on meanwhile.
-
-
-async def test_the_worker_is_stopped_at_the_time_limit():
-    started = time.monotonic()
-    with pytest.raises(PicturesUnavailable, match="too long"):
-        await run_worker(jpeg(synthetic_covers.disc), 0.02)
-    assert time.monotonic() - started < 2
-
-
-async def test_the_worker_reports_a_broken_image():
-    with pytest.raises(PicturesUnavailable, match="could not be made"):
-        await run_worker(b"no image", 30)
-
-
-async def test_the_worker_gets_no_credentials(monkeypatch):
-    seen = {}
-
-    async def spy(*_args, **options):
-        seen.update(options["env"])
-        raise OSError
-
-    monkeypatch.setenv("SPOTIFY_CLIENT_SECRET", "hidden")
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", spy)
-    with pytest.raises(OSError):
-        await run_worker(b"", 1)
-    assert set(seen) <= {"PATH", "LANG", "PYTHONPATH", "PYTHONDONTWRITEBYTECODE"}
 
 
 async def test_neighbours_are_prepared_in_order_and_kept_on_disk(bench):
@@ -230,7 +195,8 @@ async def test_a_worker_that_cannot_start_is_a_remembered_failure(tmp_path, monk
         raise OSError("no more processes")
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", cannot_start)
-    bench = Bench(tmp_path, worker=run_worker)
+    bench = Bench(tmp_path)
+    bench.pictures = CoverPictures(bench.settings, bench.fetch, worker=CoverProcess(), clock=lambda: bench.now)
     for _ in range(5):
         bench.pictures.prepare(song(ONE))
         await until(lambda: bench.pictures.state_of(ONE) == "failed")

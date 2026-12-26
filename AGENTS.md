@@ -55,6 +55,7 @@ but follow-up state publications reconcile the UI with Spotify.
 - `app/cover_full.py`: draws the light over the whole glass, in the same way.
 - `app/cover_worker.py`: the process that makes and encodes the pictures of a song. It imports only
   Pillow, the drawings and `app/crop.py`, because its start costs time.
+- `app/cover_process.py`: keeps one such process warm, and replaces it when it dies, hangs or grows.
 - `app/cover_pictures.py`: prepares, caches and hands out these pictures.
 - `app/scene.py`, `app/clock.py`: the `scene` message and the clock for the knob.
 - `app/play_history.py`: the songs before the current one, for `previous_track`.
