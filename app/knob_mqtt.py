@@ -1,6 +1,7 @@
 import hashlib
 import json
 import time
+from collections.abc import Callable
 from typing import Any
 
 from .models import CompactLibraryItem, CompactPage, PlaybackSnapshot
@@ -94,6 +95,7 @@ def devices_payload(
     offset: int,
     limit: int,
     suggested_device_id: str | None = None,
+    is_bedroom: Callable[[str | None, str | None], bool] | None = None,
 ) -> dict[str, Any]:
     window = devices[offset : offset + limit]
     target_device_id = target.device_id if target else None
@@ -116,6 +118,9 @@ def devices_payload(
                 "suggested": bool(suggested_device_id and device_id == suggested_device_id),
             }
         )
+        # Only where it is true, so the message stays what it was for everybody else.
+        if is_bedroom is not None and is_bedroom(device_id, device.get("name")):
+            items[-1]["bedroom"] = True
     payload = {
         "request_id": request_id,
         "active_device_id": active_device_id,

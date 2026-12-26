@@ -573,6 +573,65 @@ without waiting for album art.
 
 The knob should compare `knob_art_version`; if unchanged, it can skip fetching art again.
 
+## Song Pictures
+
+Five JPEG files for each cover, for a round 466 x 466 display. The numbers are from 40 ordinary album covers:
+
+| Name | Size | What | Typical | Limit |
+| --- | --- | --- | --- | --- |
+| `cover` | 466 x 466 | the cover as it is | 70 kB | 85 kB |
+| `held` | 466 x 466 | the cover for a dark bedroom: the 97th percentile of its luminance is at most 0.24 | 39 kB | 45 kB |
+| `light` | 466 x 232 | the light behind the words, black outside; the last row is the last row of the glass | 18 kB | 35 kB |
+| `glow` | 466 x 232 | the same light without a picture in it | 12 kB | 14 kB |
+| `tile` | 120 x 120 | the whole cover, small; mean luminance at most 0.30, 98th percentile at most 0.75 | 13 kB | 20 kB |
+
+All five are 152 kB on average and stay under 200 kB. `held` is only for bedrooms.
+
+The `kind` tells how to show the song:
+
+- `tile`: a busy cover, which is the normal case. No band of it can be cut out well, so the device draws `tile`
+  over the light. `light` is a weaker `glow`, a halo; both have no picture in them.
+- `band`: a calm cover. `light` shows a sharp band of it.
+- `glow`: a cover with nothing to show. `light` looks like `glow`.
+
+Every cover has a `tile`, so the device may choose it for the other kinds too. It then belongs on `glow`,
+because `light` already has a picture in it. The tile is square and has no edge; the device rounds its corners.
+
+```text
+GET /v1/knob/pictures/<image_id>.json
+GET /v1/knob/pictures/<image_id>/<name>.jpg?v=<version>
+```
+
+`image_id` is the `album_art_id` of the song. The JSON has the `kind`, and for each picture `path`, `version`, `width`, `height` and
+`bytes`. Use the `path` from there: with the right `v` the answer may be kept forever. Every answer has a strong `ETag`; `If-None-Match`
+gives 304.
+
+The bridge makes the pictures ahead for the current, the next and the previous song. This takes about half a
+second for one cover, more on a slow server. A request for pictures that do not exist yet waits for them.
+The current song goes before all others. Status 502 or 503 comes with `Retry-After`; a failure is not tried
+again for a minute. While the song is current, next or previous the bridge then tries again by itself, with
+growing pauses, and `scene` tells when it worked.
+
+The JPEGs are baseline. `light` and `glow` have full colour resolution, and are at most 2 of 255 away from the
+drawing in the mean of 8 x 8 pixels, so a 4 x 4 ordered dither to RGB565 shows no bands. Next to the edge of
+the light a few black pixels can decode to values up to 4.
+
+One process with low priority does the drawing, one cover at a time; it is stopped after
+`COVER_PICTURES_TIMEOUT_SECONDS`. Results stay in `cover-pictures/` next to `DATA_PATH`, up to
+`COVER_PICTURES_CACHE_MAX_BYTES`, and the least recently used go first. `/health.cover_pictures` shows the state.
+
+The drawing is in `app/cover_light.py` alone. To replace it, keep `make_light(cover, face=None)`, `TILE` and
+`RECIPE_VERSION`; a new version makes every picture again. The constant `TILE` is the side of the tile and part
+of that version. The device takes the size from the JSON.
+
+The bridge does not look for faces. The drawing can use a face box, and works without one.
+
+To judge the pictures for covers of your own:
+
+```bash
+python scripts/cover_sheet.py path/to/covers sheet.png
+```
+
 ## Knob Snapshot
 
 The easiest firmware endpoint is:
@@ -751,6 +810,7 @@ rotary/<device_id>/status         retained, bridge -> knob
 rotary/<device_id>/request        non-retained, knob -> bridge
 rotary/<device_id>/request_result non-retained, bridge -> knob
 rotary/<device_id>/freshness      non-retained, age of the playback information, bridge -> knob
+rotary/<device_id>/scene          retained, song pictures, room and playlist place, bridge -> knob
 rotary/<device_id>/art/current/rgb565   retained binary RGB565, only with MQTT_ART_ENABLED=true
 rotary/<device_id>/art/next/rgb565      retained binary RGB565, only with MQTT_ART_ENABLED=true
 rotary/<device_id>/art/previous/rgb565  retained binary RGB565, only with MQTT_ART_ENABLED=true
@@ -773,6 +833,34 @@ seconds while a knob is online:
 
 It stays silent while Spotify checks fail or are overdue. The knob decides by the arrival time, so
 silence is what makes old information visible as old.
+
+#### Scene
+
+The retained `scene` message has what the light design of the knob needs beside the older topics. Older
+firmware does not subscribe to it. It is sent on every change, on `refresh`, and when pictures become ready:
+
+```json
+{
+  "schema_version": 2,
+  "track_id": "...",
+  "room": { "id": "...", "name": "...", "bedroom": false },
+  "playlist": { "uri": "spotify:playlist:...", "index": 3, "total": 27 },
+  "repeat": "off",
+  "pictures": {
+    "current": { "image_id": "...", "path": "/v1/knob/pictures/<image_id>.json", "state": "ready" },
+    "next": { "image_id": "...", "path": "/v1/knob/pictures/<image_id>.json", "state": "preparing" },
+    "previous": null
+  }
+}
+```
+
+- `room.bedroom` is true for the speakers in `BEDROOM_SPEAKERS`. In `devices`, such a speaker has
+  `"bedroom": true`; the others have no such field.
+- `playlist.index` counts from 0 in the order of `library_playlists`. It is `null` for a playlist outside of
+  the library, and until the list was read once.
+- `repeat` is `off`, `all` or `one`.
+- A song without a cover has `null`. `state` is `ready`, `preparing` or `failed`. `pictures` is `null` when
+  `COVER_PICTURES_ENABLED=false`.
 
 The retained `control_state` message is a smaller retained payload for fast control surfaces. It
 includes play state, track identity/title/artist, context label, progress/duration, device
@@ -904,7 +992,7 @@ play then, the old music continues on its old speaker. All of this, from the pau
 result is confirmed when both the wanted source and the wanted speaker are seen playing. The speaker
 also becomes the stored target.
 
-The knob gives up after 5 seconds. A command that is still running 4.3 seconds after it arrived gets
+The knob gives up after 5 seconds. A command that is still running 3.8 seconds after it arrived gets
 this answer, and goes on:
 
 ```json
@@ -912,7 +1000,9 @@ this answer, and goes on:
 ```
 
 `phase` is `pending` when Spotify has not accepted the command yet. This is not a failure: the retained
-`state` and `status` messages show how it ends. No second result follows.
+`state` and `status` messages show how it ends. Only if the command fails after all, a second result
+follows with the same `request_id`, `"late": true`, and `"ok": false` or `"state_confirmed": false`. Older
+firmware drops it, because that command is no longer open there.
 
 Only a knob that understands this answer gets it: its last `availability` message has the `display`
 field, or the command has `"transfer": true`. Any other knob gets one result, when the command is done.
@@ -947,7 +1037,11 @@ MQTT request examples for non-playback data:
 { "request_id": "knob-3", "type": "library_page", "kind": "playlist_tracks", "parent_uri": "spotify:playlist:...", "offset": 0, "limit": 3 }
 { "request_id": "knob-4", "type": "devices", "offset": 0, "limit": 3 }
 { "request_id": "knob-5", "type": "refresh" }
+{ "request_id": "knob-6", "type": "clock" }
 ```
+
+The answer to `clock` carries `epoch_ms` (UTC), `utc_offset_s`, `local_time` (`HH:MM`) and `time_zone`.
+Set `TIME_ZONE`, because a container usually runs in UTC. `GET /v1/knob/clock` returns the same.
 
 The bridge publishes request payloads to retained library/device topics and answers on
 `request_result`. Retained payloads include `version`, `hash`, and `updated_at_ms`, so the knob can

@@ -7,7 +7,7 @@ from typing import Any
 
 from fastapi import FastAPI
 
-from . import artwork, command_flow, device_targets, knob_state, library_payloads, runtime
+from . import artwork, command_flow, device_targets, knob_state, library_payloads, runtime, scene
 from .broker import PeriodicPoller, StatePoller
 from .freshness import FreshnessPublisher
 from .home_assistant import HomeAssistantDiscovery
@@ -115,6 +115,7 @@ async def lifespan(_: FastAPI):
     runtime.broker.set_mqtt_request_handler(command_flow.handle_mqtt_request)
     runtime.broker.add_mqtt_topic_handler(runtime.settings.effective_speaker_suggestion_topic, handle_speaker_suggestion)
     runtime.broker.add_mqtt_connect_hook(artwork.clear_unused_mqtt_art)
+    runtime.cover_pictures.set_ready_handler(scene.pictures_changed)
     home_assistant.register()
     warn_if_open(runtime.settings)
     await runtime.broker.start()
@@ -129,6 +130,7 @@ async def lifespan(_: FastAPI):
     await library_poller.stop()
     await devices_poller.stop()
     await poller.stop()
+    await runtime.cover_pictures.stop()
     await runtime.broker.stop()
     await runtime.spotify.close()
 

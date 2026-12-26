@@ -1,0 +1,91 @@
+"""The retained `scene` message: what the light design of the knob needs beside the older topics.
+
+It is a topic of its own, so firmware that does not know it never receives it.
+"""
+
+import logging
+from typing import Any
+
+from . import library_payloads, runtime
+from .cover_pictures import description_path, state_covers
+from .knob_mqtt import envelope
+from .models import PlaybackSnapshot
+from .mqtt_contract import MQTT_KNOB_SCHEMA_VERSION
+
+
+logger = logging.getLogger(__name__)
+
+REPEAT_MODES = {"off": "off", "context": "all", "track": "one"}
+
+
+def scene_payload(state: PlaybackSnapshot | None, *, version: int) -> dict[str, Any]:
+    payload = {
+        "schema_version": MQTT_KNOB_SCHEMA_VERSION,
+        "track_id": state.item_id if state else None,
+        "room": _room(state),
+        "playlist": _playlist(state),
+        "repeat": REPEAT_MODES.get(state.repeat_state or "") if state else None,
+        "pictures": _pictures(state),
+    }
+    return envelope(version=version, payload=payload)
+
+
+def _room(state: PlaybackSnapshot | None) -> dict[str, Any] | None:
+    if state is None or not (state.device_id or state.device_name):
+        return None
+    return {
+        "id": state.device_id,
+        "name": state.device_name,
+        "bedroom": runtime.settings.is_bedroom(state.device_id, state.device_name),
+    }
+
+
+def _playlist(state: PlaybackSnapshot | None) -> dict[str, Any] | None:
+    """The place of the playing playlist in the list that `library_playlists` returns."""
+    context = state.raw.get("context") if state is not None and isinstance(state.raw, dict) else None
+    uri = context.get("uri") if isinstance(context, dict) and context.get("type") == "playlist" else None
+    if not uri:
+        return None
+    known = library_payloads.playlist_uris
+    return {"uri": uri, "index": known.index(uri) if uri in known else None, "total": len(known) or None}
+
+
+def _pictures(state: PlaybackSnapshot | None) -> dict[str, Any] | None:
+    """For each song null without a cover: the knob has a light of its own for that."""
+    if not runtime.cover_pictures.enabled:
+        return None
+    return {
+        place: {
+            "image_id": cover[0],
+            "path": description_path(cover[0]),
+            "state": runtime.cover_pictures.state_of(cover[0]),
+        }
+        if cover
+        else None
+        for place, cover in state_covers(state).items()
+    }
+
+
+async def publish_scene(state: PlaybackSnapshot | None, *, force: bool = False) -> None:
+    """Never raises: the older messages of the knob must go out whatever happens here."""
+    try:
+        await runtime.broker.publish_mqtt_retained(
+            "scene", scene_payload(state, version=runtime.broker.version), force=force
+        )
+    except Exception:
+        logger.exception("Could not publish the scene")
+
+
+async def update_scene(state: PlaybackSnapshot | None, *, force: bool = False) -> None:
+    """Prepare the pictures and announce them. Never raises."""
+    try:
+        runtime.cover_pictures.prepare(state)
+    except Exception:
+        logger.exception("Could not prepare the song pictures")
+    await publish_scene(state, force=force)
+
+
+async def pictures_changed(image_id: str) -> None:
+    state = runtime.broker.current_state
+    if any(cover and cover[0] == image_id for cover in state_covers(state).values()):
+        await publish_scene(state)

@@ -4,7 +4,7 @@ import asyncio
 from datetime import UTC, datetime
 from typing import Any
 
-from . import artwork, background, device_targets, runtime
+from . import artwork, background, device_targets, runtime, scene
 from .config import REQUIRED_SPOTIFY_FEATURE_SCOPES
 from .context_cache import playback_context_parts, schedule_playlist_resolve
 from .knob import knob_snapshot
@@ -140,6 +140,7 @@ async def delayed_refresh_and_publish(client: SpotifyClient, delay_seconds: floa
 
 
 async def mqtt_knob_snapshot(version: int, state, force_publish: bool = False) -> dict[str, Any]:
+    await scene.update_scene(state, force=force_publish)
     art_options = artwork.mqtt_art_options()
     context_name = await resolved_context_name(runtime.spotify, state, resolve_inline=False)
     snapshot = knob_snapshot(
@@ -171,11 +172,13 @@ def mqtt_knob_config() -> dict[str, Any]:
         art_options=art_options,
         build=runtime.bridge_build_info(),
         profile_registry=runtime.active_profile_registry(),
+        cover_pictures=runtime.cover_pictures.enabled,
     )
 
 
 def advertised_mqtt_topics() -> dict[str, str]:
     topics = runtime.broker.mqtt_topics() | {"freshness": background.freshness.topic}
+    topics["scene"] = runtime.broker.mqtt_topic("scene")
     if not runtime.settings.mqtt_art_enabled:
         topics = {name: topic for name, topic in topics.items() if not name.startswith("art_")}
     return topics

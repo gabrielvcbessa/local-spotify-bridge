@@ -35,7 +35,7 @@ async def health() -> dict[str, Any]:
         "spotify_refresh_token_source": runtime.spotify.refresh_token_source,
         "build": runtime.bridge_build_info(),
         "direct_spotify": knob_state.direct_spotify_status(runtime.spotify),
-        "mqtt_protocol": mqtt_protocol_payload(),
+        "mqtt_protocol": mqtt_protocol_payload(cover_pictures=runtime.cover_pictures.enabled),
         "backend_capabilities": runtime.backend_capabilities(),
         "mqtt_enabled": runtime.settings.mqtt_enabled,
         "mqtt_connected": mqtt_connection["connected"],
@@ -49,6 +49,7 @@ async def health() -> dict[str, Any]:
         "target_readiness": device_targets.cached_target_readiness(target),
         "playlist_name_cache": runtime.playlist_name_cache.status(),
         "art_cache": runtime.art_cache.status(),
+        "cover_pictures": runtime.cover_pictures.status(),
         "consumers": consumers,
         "consumer_idle_explanation": idle_explanation,
         "rate_limit": runtime.spotify.rate_limit_statuses(
