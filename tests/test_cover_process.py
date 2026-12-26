@@ -202,6 +202,15 @@ async def test_it_ends_with_the_bridge(process):
     await asyncio.wait_for(worker.process.wait(), 5)
 
 
+async def test_stop_does_not_spin_when_a_process_has_just_ended(process):
+    ended = asyncio.get_running_loop().create_future()
+    ended.set_result(None)
+    process._ending.add(ended)
+    ended.add_done_callback(process._ending.discard)  # Runs only when stop() gives way to the event loop.
+    await process.stop()
+    assert not process._ending
+
+
 async def test_it_gets_no_credentials(process, monkeypatch):
     seen = {}
 

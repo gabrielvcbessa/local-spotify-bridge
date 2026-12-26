@@ -1,5 +1,7 @@
 import asyncio
 import io
+import os
+import threading
 from pathlib import Path
 
 import pytest
@@ -236,6 +238,44 @@ async def test_a_caller_that_leaves_one_picture_does_not_stop_the_work(bench):
     caller.cancel()
     assert (await bench.pictures.get(ONE)).image_id == ONE
     assert bench.made == 1
+
+
+async def test_a_cover_that_is_being_stored_survives_the_next_one(bench, monkeypatch):
+    replace, go_on = Path.replace, threading.Event()
+
+    def slow(path, target):
+        if path.name.startswith(ONE):
+            assert go_on.wait(5)
+        return replace(path, target)
+
+    monkeypatch.setattr(Path, "replace", slow)
+    first = asyncio.create_task(bench.pictures.get(ONE))
+    folder = bench.pictures._root
+    await until(lambda: list(folder.glob(f"{ONE}*.tmp")))
+    left_over = folder / "other.tmp"  # From a bridge that was stopped in the middle, long ago.
+    left_over.write_bytes(b"half")
+    os.utime(left_over, (1, 1))
+    try:
+        await bench.pictures.get(TWO)
+    finally:
+        go_on.set()
+    await first
+    assert sorted(path.name[:40] for path in folder.iterdir()) == sorted([ONE, TWO])
+
+
+async def test_requests_leave_nothing_behind(tmp_path):
+    bench = Bench(tmp_path)
+    await bench.pictures.get(ONE)
+    for _ in range(3):
+        assert await bench.pictures.picture(ONE, "full")
+    bench.fetch_error = ImageUnavailable(404)
+    for image_id in ("short", TWO, TWO):
+        with pytest.raises(PicturesUnavailable):
+            await bench.pictures.picture(image_id, "full")
+    bench.settings.cover_pictures_enabled = False
+    with pytest.raises(PicturesUnavailable):
+        await bench.pictures.picture(THREE, "full")
+    assert (bench.pictures._next_part, bench.pictures._parts, bench.pictures._tasks) == ({}, {}, {})
 
 
 async def test_a_failure_is_remembered_for_a_minute(tmp_path):

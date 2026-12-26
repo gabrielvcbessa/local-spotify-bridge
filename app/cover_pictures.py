@@ -30,6 +30,8 @@ RETRY_AFTER_SECONDS = 60.0
 RETRY_MAX_SECONDS = 900.0
 MAX_WAITING = 8
 KNOWN_URLS = 200
+# A file that is still unfinished after this time was left by a bridge that was stopped.
+TEMPORARY_SECONDS = 600.0
 
 
 @dataclass(frozen=True)
@@ -192,6 +194,11 @@ class CoverPictures:
         self._make_ahead(image_id)
 
     async def get(self, image_id: str) -> SongPictures:
+        found = self._find_or_start(image_id)
+        # The work goes on for the next caller when this one gives up.
+        return found if isinstance(found, SongPictures) else await asyncio.shield(found)
+
+    def _find_or_start(self, image_id: str) -> SongPictures | asyncio.Task[SongPictures]:
         if not self.enabled:
             raise PicturesUnavailable("Song pictures are switched off.", status_code=404)
         if not IMAGE_ID.fullmatch(image_id):
@@ -210,24 +217,22 @@ class CoverPictures:
                 raise PicturesUnavailable("Too many covers are waiting.", status_code=503)
             task = self._start(image_id)
         self._ahead_only.discard(image_id)
-        # The work goes on for the next caller when this one gives up.
-        return await asyncio.shield(task)
+        return task
 
     async def picture(self, image_id: str, name: str) -> Picture:
         """One picture and its description, as soon as it is done. The others may still be missing."""
-        song = asyncio.ensure_future(self.get(image_id))
-        try:
-            while not song.done():
-                part = self._parts.get(image_id, {}).get(name)
-                if part is not None:
-                    return part
-                news = self._next_part.get(image_id)
-                if news is None:
-                    news = self._next_part[image_id] = asyncio.get_running_loop().create_future()
-                await asyncio.wait({song, news}, return_when=asyncio.FIRST_COMPLETED)
-            return (await song).picture(name)
-        finally:
-            song.cancel()  # Only this wait. The work goes on.
+        found = self._find_or_start(image_id)
+        if isinstance(found, SongPictures):
+            return found.picture(name)
+        while not found.done():
+            part = self._parts.get(image_id, {}).get(name)
+            if part is not None:
+                return part
+            news = self._next_part.get(image_id)
+            if news is None:  # _finished removes it.
+                news = self._next_part[image_id] = asyncio.get_running_loop().create_future()
+            await asyncio.wait({found, news}, return_when=asyncio.FIRST_COMPLETED)
+        return found.result().picture(name)
 
     def _show_part(self, image_id: str, entry: dict[str, Any], payload: bytes) -> None:
         self._parts.setdefault(image_id, {})[entry["name"]] = (entry, payload)
@@ -427,11 +432,13 @@ class CoverPictures:
         """Remove other recipes, then the covers that were not used for longest."""
         files = []
         for path in self._root.iterdir():
-            if not path.name.endswith(f".{RECIPE_VERSION}.bundle"):
-                path.unlink(missing_ok=True)
-                continue
             with suppress(FileNotFoundError):
                 stat = path.stat()
+                if path.suffix == ".tmp" and time.time() - stat.st_mtime < TEMPORARY_SECONDS:
+                    continue  # Another cover is being stored right now.
+                if not path.name.endswith(f".{RECIPE_VERSION}.bundle"):
+                    path.unlink(missing_ok=True)
+                    continue
                 files.append((stat.st_mtime, stat.st_size, path))
         total = sum(size for _, size, _ in files)
         for _, size, path in sorted(files):

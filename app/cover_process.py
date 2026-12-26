@@ -120,7 +120,8 @@ class CoverProcess:
         self._stop_waiting()
         self._let_go()
         while self._ending:
-            await asyncio.gather(*self._ending, return_exceptions=True)
+            # Not gather(): it does not give way when all have ended, and then this loop never ends.
+            await asyncio.wait(set(self._ending))
 
     async def _start(self) -> _Worker:
         environment = {key: os.environ[key] for key in ("PATH", "LANG", "PYTHONPATH") if key in os.environ}
@@ -143,7 +144,8 @@ class CoverProcess:
         try:
             line = await self._exchange(worker, raw, show)
             clean = True
-        except (OSError, ValueError, KeyError, TypeError, asyncio.IncompleteReadError) as exc:
+        # uvloop, which uvicorn uses, has a RuntimeError for a pipe whose process has ended.
+        except (OSError, RuntimeError, ValueError, KeyError, TypeError, asyncio.IncompleteReadError) as exc:
             raise _Ended(type(exc).__name__) from exc
         finally:
             # Also when the caller was cancelled: half an answer is still in the pipe.

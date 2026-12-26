@@ -1,8 +1,27 @@
+import asyncio
+import os
+
 import pytest
 
 from app import library_payloads, runtime
 from app.config import Settings
 from app.recent_playlists import RecentPlaylists
+
+
+try:
+    import uvloop
+except ImportError:  # Not on Windows. The dependencies install it everywhere else, so CI must have it.
+    if "CI" in os.environ:
+        raise
+    uvloop = None
+
+
+def pytest_asyncio_loop_factories(config, item):
+    """uvicorn runs the bridge on uvloop, where processes and pipes behave differently."""
+    loops = {"asyncio": asyncio.new_event_loop}
+    if uvloop is not None and item.path.stem in ("test_cover_process", "test_cover_pictures"):
+        loops["uvloop"] = uvloop.new_event_loop
+    return loops
 
 
 @pytest.fixture(autouse=True)
