@@ -6,7 +6,7 @@ from typing import Any
 
 import httpx
 
-from . import background, device_targets, knob_state, library_payloads, runtime
+from . import background, device_targets, knob_state, library_payloads, runtime, scene
 from .clock import clock_payload
 from .errors import FAILED, NOT_ALLOWED, DeviceNotSafeForControl, StartOutcomeUnclear, blames_device, error_envelope
 from .models import PlaybackSnapshot
@@ -99,6 +99,7 @@ async def handle_mqtt_request(command: dict[str, Any]) -> dict[str, Any]:
     if request_type == "devices":
         payload = await device_targets.build_devices_payload(runtime.spotify, request_id=request_id, offset=offset, limit=limit, refresh=True)
         await runtime.broker.publish_mqtt_retained("devices", payload)
+        await scene.publish_scene(runtime.broker.current_state)
         page_payload = await device_targets.build_devices_page_payload(runtime.spotify, request_id=request_id, page=3, offset=offset, limit=limit)
         await runtime.broker.publish_mqtt_retained("library/page", page_payload)
         return {"published_topic": runtime.broker.mqtt_topic("devices"), "published_version": payload["version"]}

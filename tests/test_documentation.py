@@ -23,6 +23,7 @@ def test_env_example_lists_known_settings_and_loads():
         "ROOM_SPEAKERS",
         "FIRMWARE_DIR",
         "BEDROOM_SPEAKERS",
+        "SPEAKER_NAMES",
         "TIME_ZONE",
         "COVER_PICTURES_ENABLED",
         "COVER_PICTURES_CACHE_MAX_BYTES",

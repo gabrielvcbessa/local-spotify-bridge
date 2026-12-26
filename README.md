@@ -843,7 +843,7 @@ firmware does not subscribe to it. It is sent on every change, on `refresh`, and
 {
   "schema_version": 2,
   "track_id": "...",
-  "room": { "id": "...", "name": "...", "bedroom": false },
+  "room": { "id": "...", "name": "...", "bedroom": false, "display_name": "..." },
   "playlist": { "uri": "spotify:playlist:...", "index": 3, "total": 27 },
   "repeat": "off",
   "pictures": {
@@ -856,11 +856,28 @@ firmware does not subscribe to it. It is sent on every change, on `refresh`, and
 
 - `room.bedroom` is true for the speakers in `BEDROOM_SPEAKERS`. In `devices`, such a speaker has
   `"bedroom": true`; the others have no such field.
+- `display_name` is the short name to show, also in each item of `devices` and of the device page; see
+  [Speaker Names](#speaker-names). Use `name` and `id` for everything else.
 - `playlist.index` counts from 0 in the order of `library_playlists`. It is `null` for a playlist outside of
   the library, and until the list was read once.
 - `repeat` is `off`, `all` or `one`.
 - A song without a cover has `null`. `state` is `ready`, `preparing` or `failed`. `pictures` is `null` when
   `COVER_PICTURES_ENABLED=false`.
+
+#### Speaker Names
+
+`name` is always the name that Spotify gives. `display_name` is made from it for a small display:
+
+- A leading owner goes: "Someone's Kitchen" is shown as "Kitchen". So does "de" with a name at the end:
+  "Echo de Someone" is shown as "Echo". Common rooms such as "Sala de Estar" stay.
+- A number of five or more digits at the end goes, and a last word in brackets.
+- The full name stays if nothing would be left, or if another speaker would have the same name.
+
+A name of your own always wins. The key is the name or the device id:
+
+```dotenv
+SPEAKER_NAMES=Someone's Speaker 12345=Kitchen;0123456789abcdef=Office
+```
 
 The retained `control_state` message is a smaller retained payload for fast control surfaces. It
 includes play state, track identity/title/artist, context label, progress/duration, device

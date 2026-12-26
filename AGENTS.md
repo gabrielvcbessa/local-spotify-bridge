@@ -55,6 +55,7 @@ but follow-up state publications reconcile the UI with Spotify.
 - `app/cover_worker.py`: the process that makes and encodes the pictures of a song.
 - `app/cover_pictures.py`: prepares, caches and hands out these pictures.
 - `app/scene.py`, `app/clock.py`: the `scene` message and the clock for the knob.
+- `app/display_names.py`: short speaker names for the knob. Match by the real name.
 - `app/profiles.py`: advertised bridge profile registry.
 - `tests/`: unit and contract coverage. MQTT behavior is concentrated in
   `test_mqtt_contract.py`, `test_mqtt_broker.py`, and `test_command_refresh.py`.
