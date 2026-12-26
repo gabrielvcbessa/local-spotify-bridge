@@ -357,6 +357,26 @@ async def test_the_result_tells_a_step_back_from_a_new_start(monkeypatch, before
     assert result["observed_track_id"] == after.item_id
 
 
+async def test_a_slow_refresh_is_not_a_new_start(monkeypatch):
+    """The position is read first. The song must not look late only because the other answers took long."""
+    clock = [100.0]
+    state = song("b", "c", progress=30_000)
+
+    async def slow_refresh(_client):
+        position = 30_000 + int((clock[0] - 100.0) * 1000)
+        clock[0] += 2.5
+        runtime.broker.current_state = song("b", "c", progress=position)
+        return True
+
+    monkeypatch.setattr(command_flow.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(runtime.broker, "current_state", state)
+    monkeypatch.setattr(command_flow.knob_state, "refresh_after_successful_command", slow_refresh)
+    result = await command_flow.refresh_until_command_converged(
+        None, command_type="previous", command={}, before=state, expected_playing=True, follow_up_delays=()
+    )
+    assert (result["confirmation_reason"], result["state_confirmed"]) == ("track_unchanged", False)
+
+
 def test_a_paused_song_does_not_move_on():
     state = song("b", progress=1000)
     assert command_flow.played_on(state, None) is state

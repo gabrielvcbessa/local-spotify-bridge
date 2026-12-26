@@ -505,12 +505,14 @@ async def refresh_until_command_converged(
         elapsed = asyncio.get_running_loop().time() - started_at
         if checkpoint > elapsed:
             await asyncio.sleep(checkpoint - elapsed)
+        # Before the refresh, because the position is its first answer and the other answers can be slow.
+        expected_before = played_on(before, before_at) if command_type == "previous" else before
         published = await knob_state.refresh_after_successful_command(client)
         published_state = published_state or published
         confirmed, confirmation_reason = command_state_convergence(
             command_type,
             command,
-            played_on(before, before_at) if command_type == "previous" else before,
+            expected_before,
             runtime.broker.current_state,
             expected_playing,
         )
