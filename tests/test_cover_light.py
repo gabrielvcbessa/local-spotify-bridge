@@ -2,7 +2,7 @@
 
 import pytest
 import synthetic_covers
-from PIL import Image
+from PIL import Image, ImageChops, ImageStat
 
 from app import cover_light
 from app.cover_worker import luminances
@@ -25,6 +25,7 @@ def test_each_cover_gets_the_rule_and_the_band_of_the_design(lights):
         "busy": ("glow", (372, 70, 47)),
         "landscape": ("tile", (cover_light.TILE, 0, 0)),
         "collage": ("tile", (cover_light.TILE, 0, 0)),
+        "grey_collage": ("tile", (cover_light.TILE, 0, 0)),
     }
 
 
@@ -78,6 +79,31 @@ def test_the_tile_size_is_part_of_the_version():
 
 def test_a_face_box_does_not_make_a_busy_cover_a_band():
     assert cover_light.make_light(synthetic_covers.collage(), (0.3, 0.2, 0.6, 0.6)).kind == "tile"
+
+
+def test_a_busy_cover_without_colour_gives_a_pearl_light(lights):
+    grey = lights["grey_collage"]
+    sepia = Image.merge(
+        "RGB", [synthetic_covers.grey_collage().getchannel(0).point(lambda v, k=k: int(v * k)) for k in (1, 0.9, 0.8)]
+    )
+    pearl = cover_light._pearl(cover_light.FELT)
+    assert grey.glow.tobytes() == pearl.tobytes() == cover_light.make_light(sepia).glow.tobytes()
+    assert grey.light.tobytes() == cover_light._pearl(cover_light.HALO_FELT).tobytes()
+    assert lights["collage"].glow.tobytes() != pearl.tobytes()
+    pixels = pearl.load()
+    assert max(abs(a - b) for y in range(232) for x in range(465) for a, b in zip(pixels[x, y], pixels[x + 1, y])) <= 3
+    warm, cool = pixels[233, 231], pixels[233, 100]
+    assert warm[0] > warm[2] and cool[2] > cool[0]
+
+
+def test_from_grey_to_colour_the_light_never_jumps():
+    grey, colour = (draw().resize((466, 466)) for draw in (synthetic_covers.grey_collage, synthetic_covers.collage))
+    glows = [
+        cover_light._masses(Image.blend(grey, colour, step / 20), cover_light.FELT).resize((58, 29))
+        for step in range(21)
+    ]
+    for old, new in zip(glows, glows[1:]):
+        assert max(ImageStat.Stat(ImageChops.difference(old, new)).mean) <= 12
 
 
 def test_same_bytes_every_time_and_a_glow_is_both_pictures(lights):

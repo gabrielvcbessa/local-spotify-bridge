@@ -91,6 +91,11 @@ def collage():
     return image
 
 
+def grey_collage():
+    """A black and white photograph."""
+    return collage().convert("L").convert("RGB")
+
+
 ALL = {
-    draw.__name__: draw for draw in (white, black, disc, rings, portrait, lettering, busy, landscape, collage)
+    draw.__name__: draw for draw in (white, black, disc, rings, portrait, lettering, busy, landscape, collage, grey_collage)
 }
