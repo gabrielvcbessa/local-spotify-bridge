@@ -23,7 +23,7 @@ def knob_context(state: PlaybackSnapshot, context_name: str | None = None) -> di
         "name": name,
         "display_name": display_name,
         "fallback_name": fallback_name,
-    } | shown_names(display_name)
+    } | shown_names(display_name, playlist=parts["type"] == "playlist")
     return context
 
 

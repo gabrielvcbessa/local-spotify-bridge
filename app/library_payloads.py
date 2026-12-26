@@ -165,7 +165,7 @@ async def build_library_page_payload(
         playlist_name = await client.playlist_name(playlist_id)
         compact = as_played(compact_tracks(await client.playlist_tracks(playlist_id, limit=limit, offset=offset)))
         parent = {"id": playlist_id, "uri": parent_uri, "title": playlist_name or "Playlist"}
-        parent |= shown_names(playlist_name, key="display_name")
+        parent |= shown_names(playlist_name, key="display_name", playlist=True)
         return library_page_payload(
             version=runtime.broker.version,
             request_id=request_id,

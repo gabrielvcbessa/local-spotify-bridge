@@ -264,7 +264,7 @@ def mqtt_control_state_payload(
             "id": context_parts["id"],
             "display_name": display_name,
             "fallback_name": state.album,
-        } | shown_names(display_name)
+        } | shown_names(display_name, playlist=context_parts["type"] == "playlist")
     payload: dict[str, Any] = {
         "playing": bool(state.is_playing) if state else False,
         "track_id": state.item_id if state else None,
