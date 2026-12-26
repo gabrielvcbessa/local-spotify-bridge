@@ -53,7 +53,9 @@ but follow-up state publications reconcile the UI with Spotify.
 - `app/cover_light.py`: draws the light, the glow and the tile from a cover. Can be replaced
   as a whole; its rules are tested in `tests/test_cover_light.py`.
 - `app/cover_full.py`: draws the light over the whole glass, in the same way.
-- `app/cover_worker.py`: the process that makes and encodes the pictures of a song.
+- `app/cover_worker.py`: the process that makes and encodes the pictures of a song. It imports only
+  Pillow, the drawings and `app/crop.py`, because its start costs time.
+- `app/cover_process.py`: keeps one such process warm, and replaces it when it dies, hangs or grows.
 - `app/cover_pictures.py`: prepares, caches and hands out these pictures.
 - `app/scene.py`, `app/clock.py`: the `scene` message and the clock for the knob.
 - `app/play_history.py`: the songs before the current one, for `previous_track`.
@@ -69,6 +71,7 @@ but follow-up state publications reconcile the UI with Spotify.
   knob-readiness contract against this checkout.
 - `scripts/deploy.sh`: backup, build, start, verify, and automatic rollback.
 - `scripts/cover_sheet.py`: contact sheet of the song pictures for a folder of covers.
+- `scripts/cover_timing.py`: how long the pictures of a cover take, also inside the container.
 - `scripts/firmware_manifest.py`: builds and signs a firmware package.
 - `requirements.lock`, `requirements-dev.lock`: generated; see the README.
 

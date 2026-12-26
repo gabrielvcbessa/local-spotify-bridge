@@ -8,6 +8,7 @@ import time
 from PIL import Image, ImageEnhance, ImageFilter
 
 from .config import Settings
+from .crop import center_crop_square
 
 
 @dataclass(frozen=True)
@@ -245,13 +246,6 @@ def bytes_hash(payload: bytes) -> str:
 def stable_hash(payload: object) -> str:
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()
     return hashlib.sha256(encoded).hexdigest()
-
-
-def center_crop_square(image: Image.Image) -> Image.Image:
-    side = min(image.width, image.height)
-    left = (image.width - side) // 2
-    top = (image.height - side) // 2
-    return image.crop((left, top, left + side, top + side))
 
 
 def apply_dark_overlay(image: Image.Image, opacity: float) -> Image.Image:

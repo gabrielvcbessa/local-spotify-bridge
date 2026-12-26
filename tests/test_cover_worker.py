@@ -1,6 +1,8 @@
 """Encoding and packing of the pictures. Nothing here knows the rules of the drawing."""
 
 import io
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -55,6 +57,13 @@ def test_a_drawing_of_the_wrong_shape_is_refused(monkeypatch, wrong):
 
 def test_the_recipe_version_comes_from_the_drawings():
     assert cover_worker.RECIPE_VERSION.startswith(f"{cover_light.RECIPE_VERSION}-{cover_full.RECIPE_VERSION}-")
+
+
+def test_the_worker_imports_only_what_it_needs():
+    """Each import costs time at every start of the process."""
+    code = "import sys, app.cover_worker; print(*(name for name in sys.modules if name.split('.')[0] in ('app', 'pydantic', 'httpx', 'asyncio')))"
+    found = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout.split()
+    assert sorted(found) == ["app", "app.cover_full", "app.cover_light", "app.cover_worker", "app.crop"]
 
 
 def test_a_song_stays_under_the_size_limit(bundles):

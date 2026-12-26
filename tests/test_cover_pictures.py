@@ -1,17 +1,22 @@
 import asyncio
 import io
-import time
+import json
+import os
+import socket
+import threading
 from pathlib import Path
 
 import pytest
 import synthetic_covers
+import uvicorn
 from fastapi.testclient import TestClient
 
 from app import cover_pictures as module
 from app import main, runtime
 from app.config import Settings
 from app.cover_light import TILE
-from app.cover_pictures import CoverPictures, PicturesUnavailable, run_worker
+from app.cover_pictures import CoverPictures, PicturesUnavailable
+from app.cover_process import CoverProcess
 from app.cover_worker import RECIPE_VERSION, make_bundle, read_bundle
 from app.image_fetch import ImageUnavailable
 from app.models import PlaybackSnapshot
@@ -34,12 +39,13 @@ class Bench:
 
     def __init__(self, folder, *, worker=None, fetch_error=None, **settings):
         self.fetched, self.made, self.now = [], 0, 0.0
+        self.slow = self.slower = None
         self.fetch_error, self.worker = fetch_error, worker
         self.settings = Settings(DATA_PATH=str(folder / "state.json"), _env_file=None, **settings)
         self.restart()
 
     def restart(self):
-        self.pictures = CoverPictures(self.settings, self.fetch, worker=self.work, clock=lambda: self.now)
+        self.pictures = CoverPictures(self.settings, self.fetch, worker=self, clock=lambda: self.now)
 
     async def fetch(self, url):
         self.fetched.append(url)
@@ -47,9 +53,26 @@ class Bench:
             raise self.fetch_error
         return b"cover"
 
-    async def work(self, raw, timeout):
+    # What the pictures use of CoverProcess.
+    running, starts, peak_megabytes = True, 1, 50
+
+    def warm(self):
+        pass
+
+    async def stop(self):
+        pass
+
+    async def draw(self, raw, timeout, show):
         self.made += 1
         await asyncio.sleep(0.01)
+        if self.slow:  # `full` is done, and the others only when the test says so.
+            header, files = read_bundle(BUNDLE)
+            entries = {entry["name"]: entry for entry in header["pictures"]}
+            show(entries["full"], files["full"], None)
+            await self.slow.wait()
+            if self.slower:  # Then the kind and `light`.
+                show(entries["light"], files["light"], header["kind"])
+                await self.slower.wait()
         return await self.worker(raw, timeout) if self.worker else BUNDLE
 
 
@@ -77,50 +100,6 @@ async def ahead(bench):
         await asyncio.sleep(0)
 
 
-async def test_the_real_worker_makes_the_same_pictures_in_a_process():
-    raw = jpeg(synthetic_covers.disc)
-    ticks = 0
-
-    async def tick():
-        nonlocal ticks
-        while True:
-            await asyncio.sleep(0.01)
-            ticks += 1
-
-    ticking = asyncio.create_task(tick())
-    data = await run_worker(raw, 30)
-    ticking.cancel()
-
-    assert data == make_bundle(raw)
-    assert ticks >= 5  # The event loop went on meanwhile.
-
-
-async def test_the_worker_is_stopped_at_the_time_limit():
-    started = time.monotonic()
-    with pytest.raises(PicturesUnavailable, match="too long"):
-        await run_worker(jpeg(synthetic_covers.disc), 0.02)
-    assert time.monotonic() - started < 2
-
-
-async def test_the_worker_reports_a_broken_image():
-    with pytest.raises(PicturesUnavailable, match="could not be made"):
-        await run_worker(b"no image", 30)
-
-
-async def test_the_worker_gets_no_credentials(monkeypatch):
-    seen = {}
-
-    async def spy(*_args, **options):
-        seen.update(options["env"])
-        raise OSError
-
-    monkeypatch.setenv("SPOTIFY_CLIENT_SECRET", "hidden")
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", spy)
-    with pytest.raises(OSError):
-        await run_worker(b"", 1)
-    assert set(seen) <= {"PATH", "LANG", "PYTHONPATH", "PYTHONDONTWRITEBYTECODE"}
-
-
 async def test_neighbours_are_prepared_in_order_and_kept_on_disk(bench):
     bench.pictures.prepare(song(ONE, TWO, THREE))
     await ahead(bench)
@@ -143,7 +122,63 @@ async def test_a_new_state_replaces_the_waiting_covers(bench):
     await until(lambda: bench.made)
     bench.pictures.prepare(song(FOUR, ONE))
     await ahead(bench)
-    assert [url[-40:] for url in bench.fetched] == [ONE, FOUR]
+    # The new song did not wait for the cover in work, which was then made again. TWO and THREE never were.
+    assert [url[-40:] for url in bench.fetched] == [ONE, FOUR, ONE]
+
+
+async def test_the_current_song_does_not_wait_for_a_neighbour(bench):
+    bench.pictures.prepare(song(ONE, TWO))
+    await bench.pictures.get(ONE)
+    bench.slow = asyncio.Event()
+    neighbour = asyncio.create_task(bench.pictures.get(TWO))  # Somebody waits for this one.
+    await until(lambda: bench.made == 2)
+
+    bench.pictures.prepare(song(THREE, TWO))
+    assert await asyncio.wait_for(bench.pictures.picture(THREE, "full"), 2)
+    bench.slow.set()
+    assert (await neighbour).image_id == TWO
+    assert [url[-40:] for url in bench.fetched] == [ONE, TWO, THREE, TWO]
+    assert bench.pictures.state_of(THREE) == "ready"
+
+
+async def test_a_song_that_becomes_the_current_one_is_not_started_again(bench):
+    bench.pictures.prepare(song(ONE, TWO))
+    await bench.pictures.get(ONE)
+    await until(lambda: bench.made == 2)
+    bench.pictures.prepare(song(TWO, THREE, ONE))
+    await ahead(bench)
+    assert [url[-40:] for url in bench.fetched] == [ONE, TWO, THREE]
+
+
+async def test_the_current_song_does_not_wait_for_a_slow_download(bench, monkeypatch):
+    fetch, stuck = bench.fetch, asyncio.Event()
+
+    async def slow(url):
+        data = await fetch(url)
+        if url.endswith(ONE):
+            await stuck.wait()
+        return data
+
+    monkeypatch.setattr(bench.pictures, "_fetch", slow)
+    bench.pictures.prepare(song(ONE))
+    await until(lambda: bench.fetched)
+    bench.pictures.prepare(song(TWO))
+    assert (await asyncio.wait_for(bench.pictures.get(TWO), 2)).image_id == TWO
+    await ahead(bench)
+    assert [url[-40:] for url in bench.fetched] == [ONE, TWO]  # ONE is no neighbour any more.
+    assert bench.pictures._parts == {}
+
+
+async def test_many_changes_in_a_row_end_with_the_last_song(bench):
+    ids = [f"{number:040d}" for number in range(12)]
+    for number, image_id in enumerate(ids):
+        around = ids[number - 1] if number else None
+        bench.pictures.prepare(song(image_id, ids[(number + 1) % 12], around))
+        await asyncio.sleep(0.004 * (number % 4))
+    assert (await asyncio.wait_for(bench.pictures.get(ids[-1]), 2)).image_id == ids[-1]
+    await ahead(bench)
+    assert all(bench.pictures.state_of(image_id) == "ready" for image_id in (ids[-1], ids[-2], ids[0]))
+    assert (bench.pictures._working, bench.pictures._waiting, bench.pictures._parts) == (None, {}, {})
 
 
 async def test_requests_at_the_same_time_share_the_work(bench):
@@ -158,6 +193,97 @@ async def test_a_caller_that_leaves_does_not_stop_the_work(bench):
     caller.cancel()
     assert (await bench.pictures.get(ONE)).image_id == ONE
     assert bench.made == 1
+
+
+async def test_a_picture_is_handed_out_before_the_others_are_done(bench):
+    bench.slow = asyncio.Event()
+    told = []
+
+    async def ready(image_id):
+        told.append(image_id)
+
+    bench.pictures.set_ready_handler(ready)
+    description = asyncio.create_task(bench.pictures.get(ONE))
+    early, tile = (asyncio.create_task(bench.pictures.picture(ONE, name)) for name in ("full", "tile"))
+    (entry, payload), kind = await asyncio.wait_for(early, 2)
+    assert (payload, kind) == (read_bundle(BUNDLE)[1]["full"], None)
+    assert await asyncio.wait_for(bench.pictures.picture(ONE, "full"), 2) == ((entry, payload), None)
+
+    # Nobody is told that the song is ready, and who needs all of it still waits.
+    assert (bench.pictures.state_of(ONE), told) == ("preparing", [])
+    await asyncio.sleep(0.02)
+    assert not description.done() and not tile.done()
+
+    bench.slow.set()
+    assert (await description).picture("full") == (entry, payload)
+    header = (await description).header
+    assert await tile == ((await description).picture("tile"), header["kind"])
+    assert (bench.pictures.state_of(ONE), told, bench.made) == ("ready", [ONE], 1)
+    assert (bench.pictures._parts, bench.pictures._next_part) == ({}, {})
+
+
+async def test_a_cover_that_fails_in_the_middle_keeps_no_pictures(tmp_path):
+    async def worker(raw, timeout):
+        raise PicturesUnavailable("Making the pictures took too long.", status_code=503)
+
+    bench = Bench(tmp_path, worker=worker)
+    bench.slow = asyncio.Event()
+    waiting = asyncio.create_task(bench.pictures.picture(ONE, "tile"))
+    assert await asyncio.wait_for(bench.pictures.picture(ONE, "full"), 2)
+    bench.slow.set()
+    with pytest.raises(PicturesUnavailable, match="too long"):
+        await waiting
+    for name in ("full", "tile"):
+        with pytest.raises(PicturesUnavailable):
+            await bench.pictures.picture(ONE, name)
+    assert bench.pictures.state_of(ONE) == "failed"
+    assert bench.pictures._parts == {}
+
+
+async def test_a_caller_that_leaves_one_picture_does_not_stop_the_work(bench):
+    caller = asyncio.create_task(bench.pictures.picture(ONE, "tile"))
+    await until(lambda: bench.made)
+    caller.cancel()
+    assert (await bench.pictures.get(ONE)).image_id == ONE
+    assert bench.made == 1
+
+
+async def test_a_cover_that_is_being_stored_survives_the_next_one(bench, monkeypatch):
+    replace, go_on = Path.replace, threading.Event()
+
+    def slow(path, target):
+        if path.name.startswith(ONE):
+            assert go_on.wait(5)
+        return replace(path, target)
+
+    monkeypatch.setattr(Path, "replace", slow)
+    first = asyncio.create_task(bench.pictures.get(ONE))
+    folder = bench.pictures._root
+    await until(lambda: list(folder.glob(f"{ONE}*.tmp")))
+    left_over = folder / "other.tmp"  # From a bridge that was stopped in the middle, long ago.
+    left_over.write_bytes(b"half")
+    os.utime(left_over, (1, 1))
+    try:
+        await bench.pictures.get(TWO)
+    finally:
+        go_on.set()
+    await first
+    assert sorted(path.name[:40] for path in folder.iterdir()) == sorted([ONE, TWO])
+
+
+async def test_requests_leave_nothing_behind(tmp_path):
+    bench = Bench(tmp_path)
+    await bench.pictures.get(ONE)
+    for _ in range(3):
+        assert await bench.pictures.picture(ONE, "full")
+    bench.fetch_error = ImageUnavailable(404)
+    for image_id in ("short", TWO, TWO):
+        with pytest.raises(PicturesUnavailable):
+            await bench.pictures.picture(image_id, "full")
+    bench.settings.cover_pictures_enabled = False
+    with pytest.raises(PicturesUnavailable):
+        await bench.pictures.picture(THREE, "full")
+    assert (bench.pictures._next_part, bench.pictures._parts, bench.pictures._tasks) == ({}, {}, {})
 
 
 async def test_a_failure_is_remembered_for_a_minute(tmp_path):
@@ -230,7 +356,8 @@ async def test_a_worker_that_cannot_start_is_a_remembered_failure(tmp_path, monk
         raise OSError("no more processes")
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", cannot_start)
-    bench = Bench(tmp_path, worker=run_worker)
+    bench = Bench(tmp_path)
+    bench.pictures = CoverPictures(bench.settings, bench.fetch, worker=CoverProcess(), clock=lambda: bench.now)
     for _ in range(5):
         bench.pictures.prepare(song(ONE))
         await until(lambda: bench.pictures.state_of(ONE) == "failed")
@@ -339,6 +466,58 @@ async def test_stop_ends_the_work(bench):
 
 
 # -- Endpoints
+
+
+@pytest.fixture
+async def connection(bench, monkeypatch):
+    """One connection to the real server, as the knob has it."""
+    monkeypatch.setattr(runtime, "cover_pictures", bench.pictures)
+    listener = socket.create_server(("127.0.0.1", 0))
+    server = uvicorn.Server(uvicorn.Config(main.app, lifespan="off", log_level="warning"))
+    serving = asyncio.create_task(server.serve([listener]))
+    await until(lambda: server.started)
+    reader, writer = await asyncio.open_connection(*listener.getsockname())
+
+    async def ask(path, **headers):
+        lines = [f"GET {path} HTTP/1.1", "Host: bridge", *(f"{name.replace('_', '-')}: {value}" for name, value in headers.items())]
+        writer.write("\r\n".join([*lines, "", ""]).encode())
+        async with asyncio.timeout(3):
+            status, *found = (await reader.readuntil(b"\r\n\r\n")).decode().strip().split("\r\n")
+            answer = {name.lower(): value for name, value in (line.split(": ", 1) for line in found)}
+            code = int(status.split()[1])
+            body = await reader.readexactly(int(answer["content-length"])) if code != 304 else b""
+        assert answer.get("connection") != "close"
+        return code, answer, body
+
+    yield ask
+    writer.close()
+    server.should_exit = True
+    await serving
+
+
+async def test_one_connection_serves_early_pictures_with_the_kind_as_soon_as_it_is_known(bench, connection):
+    bench.slow, bench.slower = asyncio.Event(), asyncio.Event()
+    header, files = read_bundle(BUNDLE)
+    full, light, tile = (f"/v1/knob/pictures/{ONE}/{name}.jpg" for name in ("full", "light", "tile"))
+
+    code, answer, body = await connection(full)
+    assert (code, body, "x-picture-kind" in answer) == (200, files["full"], False)
+    bench.slow.set()
+    for path, name in ((light, "light"), (full, "full")):  # Now `full` has it as well.
+        code, answer, body = await connection(path)
+        assert (code, body, answer["x-picture-kind"]) == (200, files[name], header["kind"])
+    assert bench.pictures.state_of(ONE) == "preparing"
+    bench.slower.set()
+    code, answer, body = await connection(tile)
+    assert (code, body, answer["x-picture-kind"]) == (200, files["tile"], header["kind"])
+
+    code, answer, _ = await connection(tile, If_None_Match=answer["etag"])
+    assert (code, answer["x-picture-kind"]) == (304, header["kind"])
+    assert (await connection(f"/v1/knob/pictures/{ONE}/other.jpg"))[0] == 404
+    code, _, body = await connection(f"/v1/knob/pictures/{ONE}.json")
+    assert (code, json.loads(body)["kind"]) == (200, header["kind"])
+
+
 
 
 @pytest.fixture
