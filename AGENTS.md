@@ -71,6 +71,7 @@ but follow-up state publications reconcile the UI with Spotify.
   knob-readiness contract against this checkout.
 - `scripts/deploy.sh`: backup, build, start, verify, and automatic rollback.
 - `scripts/cover_sheet.py`: contact sheet of the song pictures for a folder of covers.
+- `scripts/cover_timing.py`: how long the pictures of a cover take, also inside the container.
 - `scripts/firmware_manifest.py`: builds and signs a firmware package.
 - `requirements.lock`, `requirements-dev.lock`: generated; see the README.
 
