@@ -21,6 +21,7 @@ from .firmware_updates import FirmwareStore
 from .mqtt_contract import mqtt_backend_capabilities
 from .profiles import bridge_profile_registry
 from .speaker_suggestion import SpeakerSuggestion
+from .recent_playlists import RecentPlaylists
 from .spotify import SpotifyAuthNotConfigured, SpotifyClient, SpotifyNotConfigured
 from .store import RuntimeStore
 from .telemetry import telemetry
@@ -45,6 +46,7 @@ art_cache = ArtCache(settings)
 playlist_name_cache = PlaylistNameCache()
 cover_pictures = CoverPictures(settings, lambda url: spotify.fetch_image(url))
 speaker_suggestion = SpeakerSuggestion(settings)
+recent_playlists = RecentPlaylists(settings)
 firmware_store = FirmwareStore(settings)
 STARTED_AT = time.monotonic()
 

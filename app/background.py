@@ -1,6 +1,7 @@
 """Pollers and everything that starts and stops with the application."""
 
 import asyncio
+import logging
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
@@ -12,6 +13,9 @@ from .broker import PeriodicPoller, StatePoller
 from .freshness import FreshnessPublisher
 from .home_assistant import HomeAssistantDiscovery
 from .security import warn_if_open
+
+
+logger = logging.getLogger(__name__)
 
 
 def consumer_idle_explanation(consumer_status: dict[str, Any]) -> dict[str, Any]:
@@ -117,6 +121,7 @@ async def lifespan(_: FastAPI):
     runtime.broker.add_mqtt_connect_hook(artwork.clear_unused_mqtt_art)
     runtime.broker.set_older_tracks_loader(runtime.spotify.older_tracks)
     runtime.broker.set_edition_lookup(runtime.spotify.playable_track, allowed=runtime.spotify.may_ask_extras)
+    runtime.broker.set_playback_observer(runtime.recent_playlists.observe)
     runtime.cover_pictures.set_ready_handler(scene.pictures_changed)
     home_assistant.register()
     warn_if_open(runtime.settings)
@@ -143,6 +148,10 @@ async def run_announcements() -> None:
         await asyncio.sleep(1)
         freshness.tick()
         home_assistant.tick()
+        try:
+            await library_payloads.update_order()
+        except Exception:
+            logger.exception("Could not send the new order of the playlists")
 
 
 async def handle_speaker_suggestion(payload: str, _retained: bool) -> None:

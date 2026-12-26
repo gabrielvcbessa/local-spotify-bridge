@@ -21,11 +21,16 @@ def _zone(name: str) -> ZoneInfo | None:
         return None
 
 
+def local_time(zone_name: str, now: datetime) -> datetime:
+    """An empty or unknown zone means the system's own."""
+    return now.astimezone(_zone(zone_name.strip()))
+
+
 def clock_payload(zone_name: str, now: datetime | None = None) -> dict[str, Any]:
     """UTC, and how far the local time is from it. An empty or unknown zone means the system's own."""
     now = now or datetime.now(UTC)
     zone = _zone(zone_name.strip())
-    local = now.astimezone(zone)
+    local = local_time(zone_name, now)
     offset = local.utcoffset()
     return {
         "epoch_ms": int(now.timestamp() * 1000),

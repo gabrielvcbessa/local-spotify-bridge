@@ -164,7 +164,7 @@ def test_the_config_only_grows_at_the_end_of_its_parts(monkeypatch):
     on = knob_state.mqtt_knob_config()
 
     assert list(on)[-1] == "cover_pictures"
-    assert on["protocol"]["features"][-3:] == ["scene", "clock", COVER_PICTURES_FEATURE]
+    assert on["protocol"]["features"][-4:] == ["scene", "clock", "recent_playlists", COVER_PICTURES_FEATURE]
     assert COVER_PICTURES_FEATURE not in off["protocol"]["features"]
     assert (on["requests"][-1], list(on["topics"])[-1]) == ("clock", "scene")
     assert on["protocol"]["schema_version"] == 2

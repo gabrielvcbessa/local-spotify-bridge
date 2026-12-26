@@ -39,6 +39,7 @@ MQTT_KNOB_FEATURES = [
     "signed_ota",
     "scene",
     "clock",
+    "recent_playlists",
 ]
 # Only listed while COVER_PICTURES_ENABLED is on.
 COVER_PICTURES_FEATURE = "cover_pictures"

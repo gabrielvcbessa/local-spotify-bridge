@@ -936,7 +936,7 @@ message, and gets a new order at once, first `library/playlists` and then `scene
 `display` without `holds_lists`, a new order waits until `display` is `dim` or `off`, because such firmware
 can look up a chosen row in the newest list. The `recent` marks may change at any time, also without a new order.
 
-A `library_playlists` request without `limit` returns the whole list, about 0.5 kB for each playlist. The bridge sends
+A `library_playlists` request without `limit` returns the whole list, about 0.5 kB for each playlist, so 60 fit into 32 KiB. The bridge sends
 its own later updates in the window size of the last request from `offset` 0, or 6 playlists before the first one.
 
 #### Play Again

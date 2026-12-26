@@ -91,6 +91,8 @@ async def handle_mqtt_request(command: dict[str, Any]) -> dict[str, Any]:
     if request_type == "library_playlists":
         requested_limit = command.get("limit")
         window_limit = min(10, max(1, int(requested_limit))) if requested_limit is not None else None
+        if offset == 0:
+            library_payloads.read_playlists.window = window_limit
         payload = await library_payloads.build_full_playlists_payload(
             runtime.spotify, request_id=request_id, offset=offset, limit=window_limit
         )
