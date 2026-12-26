@@ -34,6 +34,7 @@ class Bench:
 
     def __init__(self, folder, *, worker=None, fetch_error=None, **settings):
         self.fetched, self.made, self.now = [], 0, 0.0
+        self.slow = None
         self.fetch_error, self.worker = fetch_error, worker
         self.settings = Settings(DATA_PATH=str(folder / "state.json"), _env_file=None, **settings)
         self.restart()
@@ -59,6 +60,10 @@ class Bench:
     async def draw(self, raw, timeout, show):
         self.made += 1
         await asyncio.sleep(0.01)
+        if self.slow:  # `full` is done, and the others only when the test says so.
+            header, files = read_bundle(BUNDLE)
+            show(next(entry for entry in header["pictures"] if entry["name"] == "full"), files["full"])
+            await self.slow.wait()
         return await self.worker(raw, timeout) if self.worker else BUNDLE
 
 
@@ -120,6 +125,58 @@ async def test_requests_at_the_same_time_share_the_work(bench):
 async def test_a_caller_that_leaves_does_not_stop_the_work(bench):
     caller = asyncio.create_task(bench.pictures.get(ONE))
     await asyncio.sleep(0)
+    caller.cancel()
+    assert (await bench.pictures.get(ONE)).image_id == ONE
+    assert bench.made == 1
+
+
+async def test_a_picture_is_handed_out_before_the_others_are_done(bench):
+    bench.slow = asyncio.Event()
+    told = []
+
+    async def ready(image_id):
+        told.append(image_id)
+
+    bench.pictures.set_ready_handler(ready)
+    description = asyncio.create_task(bench.pictures.get(ONE))
+    early, tile = (asyncio.create_task(bench.pictures.picture(ONE, name)) for name in ("full", "tile"))
+    entry, payload = await asyncio.wait_for(early, 2)
+    assert payload == read_bundle(BUNDLE)[1]["full"]
+    assert await asyncio.wait_for(bench.pictures.picture(ONE, "full"), 2) == (entry, payload)
+
+    # Nobody is told that the song is ready, and who needs all of it still waits.
+    assert (bench.pictures.state_of(ONE), told) == ("preparing", [])
+    await asyncio.sleep(0.02)
+    assert not description.done() and not tile.done()
+
+    bench.slow.set()
+    assert (await description).picture("full") == (entry, payload)
+    assert (await tile)[1] == (await description).files["tile"]
+    assert (bench.pictures.state_of(ONE), told, bench.made) == ("ready", [ONE], 1)
+    assert (bench.pictures._parts, bench.pictures._next_part) == ({}, {})
+
+
+async def test_a_cover_that_fails_in_the_middle_keeps_no_pictures(tmp_path):
+    async def worker(raw, timeout):
+        raise PicturesUnavailable("Making the pictures took too long.", status_code=503)
+
+    bench = Bench(tmp_path, worker=worker)
+    bench.slow = asyncio.Event()
+    waiting = asyncio.create_task(bench.pictures.picture(ONE, "tile"))
+    assert await asyncio.wait_for(bench.pictures.picture(ONE, "full"), 2)
+    bench.slow.set()
+    with pytest.raises(PicturesUnavailable, match="too long"):
+        await waiting
+    for name in ("full", "tile"):
+        with pytest.raises(PicturesUnavailable):
+            await bench.pictures.picture(ONE, name)
+    assert bench.pictures.state_of(ONE) == "failed"
+    assert bench.pictures._parts == {}
+
+
+async def test_a_caller_that_leaves_one_picture_does_not_stop_the_work(bench):
+    caller = asyncio.create_task(bench.pictures.picture(ONE, "tile"))
+    await until(lambda: bench.made)
     caller.cancel()
     assert (await bench.pictures.get(ONE)).image_id == ONE
     assert bench.made == 1

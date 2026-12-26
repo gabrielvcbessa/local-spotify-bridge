@@ -613,7 +613,10 @@ GET /v1/knob/pictures/<image_id>/<name>.jpg?v=<version>
 gives 304.
 
 The bridge makes the pictures ahead for the current, the next and the previous song. This takes about half a
-second for one cover, more on a slow server. A request for pictures that do not exist yet waits for them.
+second for one cover, more on a slow server. A request for pictures that do not exist yet waits for them: the
+JSON for all of them, a JPEG only for itself. `full` is drawn first and is done after a sixth of the time. A device
+that shows it can therefore ask for `/v1/knob/pictures/<image_id>/full.jpg`, without `v`, as soon as a song
+appears, and for the JSON after that. The `state` in `scene` is `ready` only when all six are there.
 The current song goes before all others. Status 502 or 503 comes with `Retry-After`; a failure is not tried
 again for a minute. While the song is current, next or previous the bridge then tries again by itself, with
 growing pauses, and `scene` tells when it worked.
