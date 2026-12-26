@@ -7,11 +7,12 @@ from typing import Any
 
 _SERIAL = re.compile(r"(?:\s+(?:\d{5,}|\([^\s()]+\)|\[[^\s\[\]]+\]))+$")
 _OWNER_FIRST = re.compile(r"^[^'’]*(?:['’]s|s['’])\s+(?=\S)", re.IGNORECASE)
-_OWNER_LAST = re.compile(r"(?<=\S)\s+de\s+(\S+(?:\s+\S+){0,3})$")
-# "Sala de Estar" is a room and has no owner.
-_NOT_OWNERS = frozenset(
-    "banho campo casal cima baixo dentro entrada estar estudo estudos fora hóspedes hospedes jantar jogos leitura "
-    "música musica praia reunião reuniao reuniões reunioes serviço servico som teste trabalho tv vidro visitas".split()
+_OWNER_LAST = re.compile(r"^(.*?\S)\s+d(?:e|o|a|os|as)\s+\S.*$", re.IGNORECASE)
+# "Sala de Estar" is a room, but "iPhone de Someone" has an owner. So only personal devices lose the end.
+_PERSONAL_DEVICE = re.compile(
+    r"\d|\b(?:iphone|ipad|ipod|macbook|imac|mac|galaxy|pixel|xperia|redmi|xiaomi|motorola|moto|android|phone|"
+    r"smartphone|telefone|celular|tablet|notebook|laptop|computador|computer|desktop|pc)\b",
+    re.IGNORECASE,
 )
 
 
@@ -20,19 +21,10 @@ def shorten(name: str) -> str:
     full = name.strip()
     short = _SERIAL.sub("", full)
     short = _OWNER_FIRST.sub("", short)
-    owner = _OWNER_LAST.search(short)
-    if owner and _is_owner(owner[1]):
-        short = short[: owner.start()]
+    owned = _OWNER_LAST.match(short)
+    if owned and _PERSONAL_DEVICE.search(owned[1]):
+        short = owned[1]
     return short.strip() or full
-
-
-def _is_owner(text: str) -> bool:
-    words = text.split()
-    return (
-        words[0][0].isupper()
-        and words[0].casefold() not in _NOT_OWNERS
-        and all(word[0].isupper() or word in ("da", "das", "de", "do", "dos", "e") for word in words)
-    )
 
 
 def display_names(devices: list[dict[str, Any]], chosen: Mapping[str, str]) -> list[str | None]:

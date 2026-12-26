@@ -891,8 +891,9 @@ firmware does not subscribe to it. It is sent on every change, on `refresh`, and
 
 `name` is always the name that Spotify gives. `display_name` is made from it for a small display:
 
-- A leading owner goes: "Someone's Kitchen" is shown as "Kitchen". So does "de" with a name at the end:
-  "Echo de Someone" is shown as "Echo". Common rooms such as "Sala de Estar" stay.
+- A leading owner goes: "Someone's Kitchen" is shown as "Kitchen".
+- An owner after "de", "do" or "da" goes only for a personal device, which has a digit or a word such as "iPhone"
+  or "notebook" before it: "iPhone de Someone" is shown as "iPhone". "Sala de Estar" stays.
 - A number of five or more digits at the end goes, and a last word in brackets.
 - The full name stays if nothing would be left, or if another speaker would have the same name.
 
