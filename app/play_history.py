@@ -47,7 +47,7 @@ class PlayHistory:
         """The song that was just left by going back, in the form of `next_track`."""
         if not self._ahead or _is_current(self._ahead[-1], self._current):
             return None
-        return {key: value for key, value in self._ahead[-1].items() if key not in _ONLY_PREVIOUS}
+        return {key: value for key, value in self._ahead[-1].items() if key not in ONLY_PREVIOUS}
 
     def observe(
         self, state: PlaybackSnapshot, *, forward: bool = False, back: bool = False, steps: Sequence[str] = ()
@@ -206,7 +206,7 @@ class PlayHistory:
 
 
 # `previous_track` has these fields and `next_track` does not.
-_ONLY_PREVIOUS = ("context_type", "context_uri", "album_uri")
+ONLY_PREVIOUS = ("context_type", "context_uri", "album_uri")
 
 
 def older_tracks(payload: Any, state: PlaybackSnapshot, preview: Callable[[Any], Track | None]) -> list[Track]:

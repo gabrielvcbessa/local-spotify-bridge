@@ -15,10 +15,19 @@ import httpx
 from fastapi import WebSocket
 
 from .config import Settings
+from .context_starts import ContextStarts, starts_again, with_start
 from .editions import Editions
 from .errors import FAILED, INVALID_PAYLOAD, error_code_for_exception, error_envelope, exception_envelope
 from .models import PlaybackSnapshot, StateEnvelope
-from .play_history import PlayHistory, is_track, playback_context, playback_track_changed, track_preview_from_snapshot
+from .play_history import (
+    TRACK_END_MS,
+    PlayHistory,
+    is_track,
+    playback_context,
+    playback_ended,
+    playback_track_changed,
+    track_preview_from_snapshot,
+)
 from .telemetry import telemetry
 
 try:
@@ -174,6 +183,7 @@ class ConnectionBroker:
         self._mqtt_retained_payloads: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._forward_transition_expected_until = 0.0
         self._back_transition_expected_until = 0.0
+        self.context_starts = ContextStarts()
         # The skips of the last burst, until their song is there.
         self._skip_steps: tuple[str, ...] = ()
         self._skip_steps_until = 0.0
@@ -531,6 +541,10 @@ class ConnectionBroker:
         track_changed = playback_track_changed(self.current_state, new_state)
         if new_state is not None:
             new_state = self._keep_known_line(new_state)
+            if self._begins_again(new_state):
+                self.context_starts.played(new_state)
+            if starts_again(new_state):
+                new_state = with_start(new_state, self.context_starts.songs(playback_context(new_state)["uri"]))
             self.editions.observe(new_state, track_preview_from_snapshot(new_state))
             self._look_up_edition(new_state.next_track)
             next_track = self.editions.resolve(new_state.next_track)
@@ -550,6 +564,8 @@ class ConnectionBroker:
             progress_drift_ms=self._settings.state_change_progress_drift_ms,
         )
         if not changed and not force and not first_observation:
+            if self.current_state is not None and new_state is not None:
+                self.current_state.queue_left = new_state.queue_left
             return False
 
         self._state_initialized = True
@@ -563,6 +579,25 @@ class ConnectionBroker:
         self._load_older_tracks_once(new_state)
         await self.publish("playback.changed" if changed else "playback.refreshed", new_state, force_mqtt=force)
         return True
+
+    def _begins_again(self, state: PlaybackSnapshot) -> bool:
+        """The last song of a list has ended, or was skipped, and this is the first one again."""
+        old = self.current_state
+        if not starts_again(old) or old.queue_left != 0 or not playback_track_changed(old, state):
+            return False
+        if state.shuffle_state is not False or state.queue_left is not None or not state.queue_known or not state.next_track:
+            return False
+        if playback_context(state) != playback_context(old):
+            return False
+        if self.expected_steps:
+            return self.expected_steps == ("next",)
+        return self.forward_transition_expected or self._has_ended(old)
+
+    def _has_ended(self, state: PlaybackSnapshot) -> bool:
+        if not state.is_playing or state.progress_ms is None or self.current_state_at_monotonic is None:
+            return False
+        progress = state.progress_ms + int((time.monotonic() - self.current_state_at_monotonic) * 1000)
+        return playback_ended(state.model_copy(update={"progress_ms": progress}), threshold_ms=TRACK_END_MS)
 
     def _keep_known_line(self, state: PlaybackSnapshot) -> PlaybackSnapshot:
         """Around a skip the queue can belong to another song than the state. That is no reason to forget."""

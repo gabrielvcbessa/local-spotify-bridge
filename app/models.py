@@ -34,6 +34,10 @@ class PlaybackSnapshot(BaseModel):
     upcoming: list[dict[str, Any]] = Field(default_factory=list)
     # False when Spotify could not say what comes next. Then nothing there does not mean that nothing comes.
     queue_known: bool = Field(default=True, exclude=True)
+    # How many songs are left in the queue. None when it goes on, or does not tell.
+    queue_left: int | None = Field(default=None, exclude=True)
+    # The recording codes (ISRC) of the songs in the queue, by track id.
+    queue_codes: dict[str, str] = Field(default_factory=dict, exclude=True)
 
 
 class StateEnvelope(BaseModel):

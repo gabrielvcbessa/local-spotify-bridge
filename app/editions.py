@@ -28,6 +28,9 @@ class Editions:
         self._limit = limit
         # Id in the list -> the song that plays. A song that plays as itself is known too.
         self._plays: OrderedDict[str, Track] = OrderedDict()
+        # Id that plays -> the song in the queue under whose name it is shown.
+        self._shown_as: OrderedDict[str, Track] = OrderedDict()
+        self._codes: dict[str, str] = {}
         self._playing: str | None = None
         # The next song and those after it.
         self._announced: list[Track] = []
@@ -61,6 +64,48 @@ class Editions:
             self._playing, self._announced = state.item_id, []
         if state.next_track:
             self._announced = [state.next_track, *state.upcoming]
+            self._codes = state.queue_codes
+
+    def as_announced(self, state: PlaybackSnapshot) -> PlaybackSnapshot:
+        """The song under the name with which it was announced, when Spotify proves that it is the same one.
+
+        The proof is `linked_from`, or an equal ISRC, the code of a recording. Without this a skip would show
+        the announced song first and another title, id and cover a moment later.
+        """
+        item = state.raw.get("item") if isinstance(state.raw, dict) else None
+        if not state.item_id or not isinstance(item, dict):
+            return state
+        shown = self._shown_as.get(state.item_id)
+        if shown is None and all(track.get("id") != state.item_id for track in self._announced):
+            code, asked = recording_code(item), linked_from(item)
+            shown = next(
+                (
+                    track
+                    for track in self._announced
+                    if track.get("id") and (track["id"] == asked or (code and self._codes.get(track["id"]) == code))
+                ),
+                None,
+            )
+            if shown is None or self._playable(shown["id"]) is not None:
+                return state  # Not proven, or the knob was told the played edition already.
+            self._shown_as[state.item_id] = shown
+            while len(self._shown_as) > self._limit:
+                self._shown_as.popitem(last=False)
+        if shown is None:
+            return state
+        self.learn(shown["id"], shown)  # From now on it keeps this name, also when it is announced again.
+        return state.model_copy(
+            update={
+                "item_id": shown["id"],
+                "item_uri": shown.get("uri"),
+                "title": shown.get("title"),
+                "artists": shown.get("artists") or [],
+                "album": shown.get("album"),
+                "album_art_url": shown.get("album_art_url"),
+                "album_art_id": shown.get("album_art_id"),
+                "knob_art_version": shown.get("album_art_id"),
+            }
+        )
 
     def resolve(self, track: Track | None) -> Track | None:
         """The same track with the fields of the edition that will play."""
@@ -88,6 +133,13 @@ def linked_from(item: Any) -> str | None:
     """The id that was asked for, when Spotify gave another edition."""
     link = item.get("linked_from") if isinstance(item, dict) else None
     return link.get("id") if isinstance(link, dict) else None
+
+
+def recording_code(item: Any) -> str | None:
+    """The ISRC of a song as Spotify sends it. The documentation calls the field deprecated, so it can be missing."""
+    codes = item.get("external_ids") if isinstance(item, dict) else None
+    code = codes.get("isrc") if isinstance(codes, dict) else None
+    return code.replace("-", "").strip().upper() or None if isinstance(code, str) else None
 
 
 def same_recording(one: Track, other: Track) -> bool:

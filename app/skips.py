@@ -63,6 +63,11 @@ class Burst:
     def is_on_the_way(self, state: PlaybackSnapshot) -> bool:
         return any(is_track(track, state) for track in (self._line or [])[: len(self.steps) - 1])
 
+    def _went_wrong_way(self, state: PlaybackSnapshot) -> bool:
+        """The song before, after a "next" whose song nobody knew: rather an old answer than the end of the way."""
+        previous = self.before.previous_track if self.before is not None and self._line is None else None
+        return self.steps == ["next"] and previous is not None and is_track(previous, state)
+
     def restarted(self, state: PlaybackSnapshot, asked_at: float) -> bool:
         """"previous" can also start the same song again. A slow answer must not make a song look late."""
         before = self.before
@@ -91,7 +96,8 @@ class Burst:
         if self.is_on_the_way(state):
             return False, "track_on_the_way"
         # Without a list to count on, a song between is only recognized because the next answer names another.
-        if (len(self.steps) == 1 and self.exact) or self.is_target(state) or new == last_seen:
+        single = len(self.steps) == 1 and self.exact and not self._went_wrong_way(state)
+        if single or self.is_target(state) or new == last_seen:
             return True, reason
         return False, "track_not_settled"
 

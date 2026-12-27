@@ -1,6 +1,7 @@
 import base64
 import asyncio
 import time
+from collections.abc import Callable
 from time import perf_counter
 from typing import Any
 from urllib.parse import urlencode
@@ -8,7 +9,8 @@ from urllib.parse import urlencode
 import httpx
 
 from .config import Settings
-from .editions import same_recording
+from .context_starts import UPCOMING_TRACKS
+from .editions import recording_code, same_recording
 from .image_fetch import fetch_image
 from .models import CompactLibraryItem, CompactPage, PlaybackSnapshot
 from .play_history import HISTORY_LIMIT, is_same_song, older_tracks, track_preview_from_snapshot
@@ -16,9 +18,6 @@ from .rate_limit import SpotifyRateLimiter
 from .store import RuntimeStore, TargetDevice
 from .telemetry import telemetry
 
-
-# After the next one.
-UPCOMING_TRACKS = 3
 
 
 class SpotifyNotConfigured(RuntimeError):
@@ -48,6 +47,8 @@ class SpotifyClient:
         self._settings = settings
         self._store = store
         self._http = http or httpx.AsyncClient(timeout=20)
+        # Gives a song the name with which it was announced; see `Editions.as_announced`.
+        self.as_announced: Callable[[PlaybackSnapshot], PlaybackSnapshot] = lambda state: state
         self._access_token: str | None = None
         self._token_expires_at = 0.0
         self._rate_limiters: dict[str, SpotifyRateLimiter] = {}
@@ -280,7 +281,7 @@ class SpotifyClient:
     async def playback_state(self) -> PlaybackSnapshot | None:
         """Only the player state, in one request."""
         payload = await self.request("GET", "/me/player", expected_statuses={200, 204})
-        return None if payload is None else normalize_playback(payload)
+        return None if payload is None else self.as_announced(normalize_playback(payload))
 
     async def queue(self) -> Any:
         return await self.request("GET", "/me/player/queue")
@@ -301,16 +302,22 @@ class SpotifyClient:
             # The queue can name another edition of the same song, with another id.
             song = {"title": state.title, "artists": state.artists, "duration_ms": state.duration_ms}
 
+            played = state.raw.get("item") if isinstance(state.raw, dict) else None
+            ids = {state.item_id, played.get("id") if isinstance(played, dict) else None}
+
             def is_playing(item: Any) -> bool:
                 if not isinstance(item, dict):
                     return False
-                return item.get("id") == state.item_id or same_recording(compact_track_preview(item) or {}, song)
+                return item.get("id") in ids or same_recording(compact_track_preview(item) or {}, song)
 
             fits = is_playing(playing)
             if not fits and playing.get("name") != state.title:
                 place = next((n for n, item in enumerate(queue) if is_playing(item)), None)
                 fits = place is not None
                 queue = queue[place + 1 :] if fits else []
+        if state is not None:
+            state.queue_left = 0 if fits and not queue else None
+            state.queue_codes = {item["id"]: code for item in queue if (code := recording_code(item)) and item.get("id")}
         previews = [compact_track_preview(item) for item in queue]
         first = next((place for place, preview in enumerate(previews) if preview is not None), None)
         if first is None:
@@ -328,6 +335,7 @@ class SpotifyClient:
                 break
             following.append(preview)
             known.append(preview)
+        state.queue_left = len(following) if len(following) == len(queue) else None
         return following
 
     def may_ask_extras(self) -> bool:

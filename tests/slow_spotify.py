@@ -22,13 +22,15 @@ DEVICE = {
 class SlowSpotify:
     """`latency` for each answer; a skip shows in the player `late` seconds after it was accepted, in the queue sooner."""
 
-    def __init__(self, latency=0.03, late=0.0, songs=SONGS, plays=None, restarts=False):
+    def __init__(self, latency=0.03, late=0.0, songs=SONGS, plays=None, restarts=False, ends=(), repeat="off"):
         self.latency, self.late, self.songs = latency, late, songs
         self.asked, self.moves, self.failures = [], [(float("-inf"), 0)], {}
         # The edition that plays instead of the one in the queue.
-        self.plays = plays or {}
+        self.plays, self.queued = plays or {}, {}
         # Some speakers start the song again when it has played for more than three seconds.
         self.restarts = restarts
+        # The places in `songs` where the playlist ends. The queue stops there, also when the playlist repeats.
+        self.ends, self.repeat, self.shuffle = ends, repeat, False
         self.volume = 30
         self.started = time.monotonic()
 
@@ -75,14 +77,14 @@ class SlowSpotify:
             progress = int((now - moved if moved > 0 else now - self.started + 30) * 1000)
             return httpx.Response(200, json={
                 "is_playing": True, "progress_ms": min(progress, 170_000), "item": self.playing(place),
-                "device": DEVICE | {"volume_percent": self.volume}, "shuffle_state": False, "repeat_state": "off",
+                "device": DEVICE | {"volume_percent": self.volume}, "shuffle_state": self.shuffle, "repeat_state": self.repeat,
                 "context": {"type": "playlist", "uri": LIST},
             })
         if path == "/me/player/queue":
             place = self.at(self.late * 0.5)
-            return httpx.Response(200, json={
-                "currently_playing": self.playing(place), "queue": [track(name) for name in self.songs[place + 1 :]],
-            })
+            end = min((end for end in self.ends if end >= place), default=len(self.songs))
+            following = [self.queued.get(name) or track(name) for name in self.songs[place + 1 : end + 1]]
+            return httpx.Response(200, json={"currently_playing": self.playing(place), "queue": following})
         if path.startswith("/tracks/"):
             return httpx.Response(200, json=track(path.rsplit("/", 1)[-1]))
         return httpx.Response(200, json=[False])
@@ -117,6 +119,7 @@ class Bridge:
         monkeypatch.setattr(artwork, "schedule_mqtt_art_publish", lambda *_: None)
         monkeypatch.setattr(device_targets, "cached_devices", [DEVICE])
         monkeypatch.setattr(library_payloads, "playlist_uris", [])
+        self.client.as_announced = self.broker.editions.as_announced
         self.broker.set_edition_lookup(self.client.playable_track, allowed=self.client.may_ask_extras)
         self.broker.set_mqtt_command_handler(command_flow.handle_mqtt_command)
         self.broker.set_mqtt_snapshot_factory(knob_state.mqtt_knob_snapshot)
