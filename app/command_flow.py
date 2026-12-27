@@ -794,6 +794,7 @@ async def handle_skip(command_type: str, command: dict[str, Any], request_id: st
         )
         if not handed_over and (burst.steps or not burst.exact):
             # Those before it count on this check, or nobody knows whether this one happened.
+            skips.tell_steps(burst)
             await knob_state.refresh_after_successful_command(runtime.spotify)
         raise
     finally:

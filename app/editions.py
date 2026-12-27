@@ -102,6 +102,13 @@ def same_recording(one: Track, other: Track) -> bool:
     return None not in lengths and abs(lengths[0] - lengths[1]) <= SAME_LENGTH_MS
 
 
+def similar_name(one: Track, other: Track) -> bool:
+    """Weaker, for a song that is expected in this place: "Song" and "Song (feat. X)", with an artist in common."""
+    names = sorted((_plain(one.get("title")), _plain(other.get("title"))), key=len)
+    artists = [{_plain(artist) for artist in track.get("artists") or []} for track in (one, other)]
+    return bool(names[0] and f"{names[1]} ".startswith(f"{names[0]} ") and artists[0] & artists[1])
+
+
 def _plain(text: Any) -> str:
     if not isinstance(text, str):
         return ""

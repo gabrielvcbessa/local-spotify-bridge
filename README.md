@@ -847,6 +847,10 @@ the song that was left. A new playlist or album starts a new history. After a re
 the recently played songs and takes those of the present playlist or album. This needs the scope
 `user-read-recently-played`; without it, the history fills again with the next songs.
 
+After several quick `next` and `previous` by MQTT, the bridge counts the steps on the songs it knows before and after.
+The skipped songs join the history, also when Spotify plays an edition with another name. If a burst goes further
+than the known next songs, `previous_track` is `null` and the history starts again.
+
 The guess can be wrong. After a song was picked by hand, Spotify goes back in the order of the playlist, and
 after shuffle was switched, in a new order. A song from the queue is not a step on Spotify's way back either. The
 state then shows the song that really plays, and the history starts again from there.
