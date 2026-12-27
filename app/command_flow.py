@@ -1,13 +1,13 @@
 """Handling of knob requests and commands, up to the confirmation by Spotify."""
 
 import asyncio
-import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 import httpx
 
-from . import background, device_targets, knob_state, library_payloads, runtime, scene
+from . import background, device_targets, knob_state, library_payloads, runtime, scene, skips
+from .broker import SKIP_COMMANDS
 from .clock import clock_payload
 from .errors import FAILED, NOT_ALLOWED, SPOTIFY_BUSY, CommandRefused, DeviceNotSafeForControl, StartOutcomeUnclear, blames_device, error_envelope
 from .models import PlaybackSnapshot
@@ -435,23 +435,6 @@ def command_state_convergence(
             return None, "playing_expectation_unavailable"
         return after.is_playing == expected_playing, "playing_state_matches" if after.is_playing == expected_playing else "playing_state_mismatch"
 
-    if command_type == "next":
-        before_id = playback_identity(before)
-        after_id = playback_identity(after)
-        if before_id and after_id:
-            return before_id != after_id, "track_changed" if before_id != after_id else "track_unchanged"
-        return None, "track_identity_unavailable"
-
-    if command_type == "previous":
-        before_id = playback_identity(before)
-        after_id = playback_identity(after)
-        if before_id and after_id and before_id != after_id:
-            return True, "track_changed"
-        if before_id and after_id and before_id == after_id and before and before.progress_ms is not None and after.progress_ms is not None:
-            restarted = after.progress_ms + 1500 < before.progress_ms
-            return restarted, "track_restarted" if restarted else "track_unchanged"
-        return None, "track_identity_unavailable"
-
     if command_type in {"select_source", "play_library_item", "play_last"}:
         if starts_on_other_device(command):
             # The old speaker may still play the wanted source, so the device has to match as well.
@@ -523,14 +506,6 @@ def command_state_convergence(
     return None, "no_specific_convergence_rule"
 
 
-def played_on(before: PlaybackSnapshot | None, read_at: float | None) -> PlaybackSnapshot | None:
-    """Where the old song would be by now. The last read may be older than the few seconds that decide here."""
-    if before is None or read_at is None or not before.is_playing or before.progress_ms is None:
-        return before
-    progress = before.progress_ms + int((time.monotonic() - read_at) * 1000)
-    return before.model_copy(update={"progress_ms": min(progress, before.duration_ms or progress)})
-
-
 async def refresh_until_command_converged(
     client: SpotifyClient,
     *,
@@ -541,7 +516,6 @@ async def refresh_until_command_converged(
     follow_up_delays: tuple[float, ...],
 ) -> dict[str, Any]:
     started_at = asyncio.get_running_loop().time()
-    before_at = time.monotonic()
     published_state = False
     confirmed: bool | None = None
     confirmation_reason = "state_not_refreshed"
@@ -550,19 +524,15 @@ async def refresh_until_command_converged(
         elapsed = asyncio.get_running_loop().time() - started_at
         if checkpoint > elapsed:
             await asyncio.sleep(checkpoint - elapsed)
-        # Before the refresh, because the position is its first answer and the other answers can be slow.
-        expected_before = played_on(before, before_at) if command_type == "previous" else before
         published = await knob_state.refresh_after_successful_command(client)
         published_state = published_state or published
         confirmed, confirmation_reason = command_state_convergence(
             command_type,
             command,
-            expected_before,
+            before,
             runtime.broker.current_state,
             expected_playing,
         )
-        if confirmation_reason == "track_restarted" and command_type == "previous":
-            runtime.broker.clear_back_transition_expected()
         if confirmed is True:
             break
         if confirmed is None and published:
@@ -570,21 +540,12 @@ async def refresh_until_command_converged(
             confirmation_reason = f"{confirmation_reason}:authoritative_refresh"
             break
 
-    after = runtime.broker.current_state
-    state_confirmed = bool(confirmed and published_state)
-    return {
-        "state_version": runtime.broker.version,
-        "published_state": published_state,
-        "state_refresh_ok": published_state,
-        "state_publish_forced": True,
-        "state_confirmed": state_confirmed,
-        "confirmation_reason": confirmation_reason,
-        "convergence_ms": round((asyncio.get_running_loop().time() - started_at) * 1000, 3),
-        "observed_playing": after.is_playing if after is not None else None,
-        "observed_track_id": after.item_id if after is not None else None,
-        "observed_track_uri": after.item_uri if after is not None else None,
-        "observed_device_id": after.device_id if after is not None else None,
-    }
+    return result_of_check(
+        bool(confirmed and published_state),
+        confirmation_reason,
+        published_state,
+        asyncio.get_running_loop().time() - started_at,
+    )
 
 
 def command_follow_up_delays(command_type: str, follow_up: bool, combined_start: bool) -> tuple[float, ...]:
@@ -601,8 +562,9 @@ async def handle_mqtt_command(command: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(request_id, str):
         request_id = None
     command_policy = mqtt_command_policy(command_type)
+    if command_type in SKIP_COMMANDS:
+        return await handle_skip(command_type, command, request_id)
     before_state = runtime.broker.current_state.model_copy(deep=True) if runtime.broker.current_state is not None else None
-    before_at = runtime.broker.current_state_at_monotonic
     currently_playing = before_state.is_playing if before_state is not None else None
     expected_playing = expected_playing_for_command(command_type, command, currently_playing=currently_playing)
     await knob_state.publish_mqtt_status(
@@ -623,12 +585,6 @@ async def handle_mqtt_command(command: dict[str, Any]) -> dict[str, Any]:
             await runtime.spotify.play(body=body, device_id=await device_targets.verified_live_control_device_id(runtime.spotify, command.get("device_id"), command_type=command_type))
         elif command_type == "pause":
             await runtime.spotify.pause(device_id=await device_targets.verified_live_control_device_id(runtime.spotify, command.get("device_id"), command_type=command_type))
-        elif command_type == "next":
-            await runtime.spotify.next_track(device_id=await device_targets.verified_live_control_device_id(runtime.spotify, command.get("device_id"), command_type=command_type))
-            runtime.broker.mark_forward_transition_expected()
-        elif command_type == "previous":
-            await runtime.spotify.previous_track(device_id=await device_targets.verified_live_control_device_id(runtime.spotify, command.get("device_id"), command_type=command_type))
-            runtime.broker.mark_back_transition_expected()
         elif command_type == "volume_set":
             volume_percent = command.get("volume_percent")
             if not isinstance(volume_percent, int):
@@ -738,41 +694,18 @@ async def handle_mqtt_command(command: dict[str, Any]) -> dict[str, Any]:
             runtime.spotify,
             command_type=command_type,
             command=command,
-            before=played_on(before_state, before_at) if command_type == "previous" else before_state,
+            before=before_state,
             expected_playing=expected_playing,
             follow_up_delays=command_follow_up_delays(command_type, command_policy.follow_up_refresh, combined_start),
         )
-        result["phase"] = "confirmed" if result["state_confirmed"] else "failed"
-        result["ok"] = result["state_confirmed"]
-        result["playback_affecting"] = command_policy.playback_affecting
-        if expected_playing is not None:
-            result["expected_playing"] = expected_playing
-        if command_policy.playback_affecting:
-            result["queue_status_published"] = result["published_state"]
-            result["queue_status_source"] = "retained_state_adjacent_tracks"
+        if device_refresh_ok is not None:
+            result["device_refresh_ok"] = device_refresh_ok
+            result["published_devices"] = device_refresh_ok
         if command_type == "save_current_track":
             result["track_saved"] = True
         elif command_type == "unsave_current_track":
             result["track_saved"] = False
-        if device_refresh_ok is not None:
-            result["device_refresh_ok"] = device_refresh_ok
-            result["published_devices"] = device_refresh_ok
-        command_error = None
-        if not result["state_confirmed"]:
-            command_error = f"command state did not converge: {result['confirmation_reason']}"
-            result["error"] = command_error
-            result["error_envelope"] = error_envelope(
-                FAILED, command_error, error_type="CommandNotConfirmed", source="mqtt_command"
-            )
-        await knob_state.publish_mqtt_status(
-            command_type=command_type,
-            command_request_id=request_id,
-            command_pending=False,
-            command_ok=result["state_confirmed"],
-            command_error=command_error,
-            command_metadata=result,
-        )
-        return result
+        return await finish_checked_command(command_type, request_id, result, expected_playing)
     except Exception as exc:
         await knob_state.publish_mqtt_status(
             command_type=command_type,
@@ -783,3 +716,105 @@ async def handle_mqtt_command(command: dict[str, Any]) -> dict[str, Any]:
             command_metadata={"phase": "failed", "state_confirmed": False},
         )
         raise
+
+
+async def finish_checked_command(
+    command_type: str, request_id: str | None, result: dict[str, Any], expected_playing: bool | None
+) -> dict[str, Any]:
+    """Complete the result of a command after its check, and publish the status that belongs to it."""
+    command_policy = mqtt_command_policy(command_type)
+    result["phase"] = "confirmed" if result["state_confirmed"] else "failed"
+    result["ok"] = result["state_confirmed"]
+    result["playback_affecting"] = command_policy.playback_affecting
+    if expected_playing is not None:
+        result["expected_playing"] = expected_playing
+    if command_policy.playback_affecting:
+        result["queue_status_published"] = result["published_state"]
+        result["queue_status_source"] = "retained_state_adjacent_tracks"
+    command_error = None
+    if not result["state_confirmed"]:
+        command_error = f"command state did not converge: {result['confirmation_reason']}"
+        result["error"] = command_error
+        result["error_envelope"] = error_envelope(
+            FAILED, command_error, error_type="CommandNotConfirmed", source="mqtt_command"
+        )
+    await knob_state.publish_mqtt_status(
+        command_type=command_type,
+        command_request_id=request_id,
+        command_pending=False,
+        command_ok=result["state_confirmed"],
+        command_error=command_error,
+        command_metadata=result,
+    )
+    return result
+
+
+async def handle_skip(command_type: str, command: dict[str, Any], request_id: str | None) -> dict[str, Any]:
+    """One "next" or "previous". Several in line are sent one after the other and checked once; see app/skips.py."""
+    metadata = {
+        "phase": "accepted",
+        "playback_affecting": mqtt_command_policy(command_type).playback_affecting,
+        "expected_playing": True,
+    }
+    burst = skips.take_burst()
+    handed_over = False
+    try:
+        await knob_state.publish_mqtt_status(
+            command_type=command_type,
+            command_request_id=request_id,
+            command_pending=True,
+            command_metadata={"phase": "pending"},
+        )
+        await skips.send(runtime.spotify, burst, command_type, command)
+        runtime.broker.mark_mqtt_command_accepted()
+        await runtime.broker.tell_command_accepted()
+        await knob_state.publish_mqtt_status(
+            command_type=command_type,
+            command_request_id=request_id,
+            command_pending=True,
+            command_metadata=metadata,
+        )
+        try:
+            checked = await skips.check(runtime.spotify, burst)
+        except skips.AnotherSkipWaits:
+            handed_over = True
+            # No word about a confirmation: this one gets none of its own.
+            return metadata | {"confirmation_reason": "another_skip_follows"}
+        result = result_of_check(checked.confirmed, checked.reason, checked.published, checked.seconds)
+        return await finish_checked_command(command_type, request_id, result, True)
+    except Exception as exc:
+        handed_over = runtime.broker.skip_waits()
+        await knob_state.publish_mqtt_status(
+            command_type=command_type,
+            command_request_id=request_id,
+            command_pending=False,
+            command_ok=False,
+            command_error=str(exc),
+            command_metadata={"phase": "failed", "state_confirmed": False},
+        )
+        if not handed_over and (burst.steps or not burst.exact):
+            # Those before it count on this check, or nobody knows whether this one happened.
+            await knob_state.refresh_after_successful_command(runtime.spotify)
+        raise
+    finally:
+        if handed_over:
+            skips.leave_burst(burst)
+        else:
+            skips.end_burst()
+
+
+def result_of_check(confirmed: bool, reason: str, published: bool, seconds: float) -> dict[str, Any]:
+    after = runtime.broker.current_state
+    return {
+        "state_version": runtime.broker.version,
+        "published_state": published,
+        "state_refresh_ok": published,
+        "state_publish_forced": True,
+        "state_confirmed": confirmed,
+        "confirmation_reason": reason,
+        "convergence_ms": round(seconds * 1000, 3),
+        "observed_playing": after.is_playing if after is not None else None,
+        "observed_track_id": after.item_id if after is not None else None,
+        "observed_track_uri": after.item_uri if after is not None else None,
+        "observed_device_id": after.device_id if after is not None else None,
+    }

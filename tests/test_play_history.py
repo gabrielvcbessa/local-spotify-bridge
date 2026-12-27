@@ -2,13 +2,11 @@
 
 import asyncio
 import hashlib
-import time
 from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
 
-from app import command_flow, runtime
 from app.broker import ConnectionBroker
 from app.config import Settings
 from app.cover_pictures import state_covers
@@ -318,67 +316,5 @@ async def test_a_late_queue_counts_only_as_far_as_it_fits(playing, queue, expect
         return {"currently_playing": track(playing) if playing else None, "queue": [track(name) for name in queue]}
 
     client.queue = answer
-    found = next(iter(await client.queue_tracks(song("b"))), None)
+    found = next(iter(await client.queue_tracks(song("b")) or []), None)
     assert (found and found["id"]) == expected
-
-
-# What a "previous" command did
-
-
-@pytest.mark.parametrize(
-    "before, age, after, reason",
-    [
-        ("b", 0, song("a", progress=200), "track_changed"),
-        ("b", 0, song("b", progress=200), "track_restarted"),
-        # The last read was at 1 s, but by now the song is at 5 s.
-        ("early", 4, song("b", progress=300), "track_restarted"),
-        ("early", 4, song("b", progress=5100), "track_unchanged"),
-    ],
-)
-async def test_the_result_tells_a_step_back_from_a_new_start(monkeypatch, before, age, after, reason):
-    state = song("b", "c", progress=1000 if before == "early" else 30_000)
-
-    async def refresh(_client):
-        runtime.broker.current_state = after
-        return True
-
-    monkeypatch.setattr(runtime.broker, "current_state", state)
-    monkeypatch.setattr(command_flow.knob_state, "refresh_after_successful_command", refresh)
-    result = await command_flow.refresh_until_command_converged(
-        None,
-        command_type="previous",
-        command={},
-        before=command_flow.played_on(state, time.monotonic() - age),
-        expected_playing=True,
-        follow_up_delays=(),
-    )
-    assert result["confirmation_reason"] == reason
-    assert result["state_confirmed"] is (reason != "track_unchanged")
-    assert result["observed_track_id"] == after.item_id
-
-
-async def test_a_slow_refresh_is_not_a_new_start(monkeypatch):
-    """The position is read first. The song must not look late only because the other answers took long."""
-    clock = [100.0]
-    state = song("b", "c", progress=30_000)
-
-    async def slow_refresh(_client):
-        position = 30_000 + int((clock[0] - 100.0) * 1000)
-        clock[0] += 2.5
-        runtime.broker.current_state = song("b", "c", progress=position)
-        return True
-
-    monkeypatch.setattr(command_flow.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(runtime.broker, "current_state", state)
-    monkeypatch.setattr(command_flow.knob_state, "refresh_after_successful_command", slow_refresh)
-    result = await command_flow.refresh_until_command_converged(
-        None, command_type="previous", command={}, before=state, expected_playing=True, follow_up_delays=()
-    )
-    assert (result["confirmation_reason"], result["state_confirmed"]) == ("track_unchanged", False)
-
-
-def test_a_paused_song_does_not_move_on():
-    state = song("b", progress=1000)
-    assert command_flow.played_on(state, None) is state
-    state.is_playing = False
-    assert command_flow.played_on(state, 0.0) is state

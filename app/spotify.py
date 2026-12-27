@@ -259,34 +259,41 @@ class SpotifyClient:
         return "other"
 
     async def current_playback(self) -> PlaybackSnapshot | None:
-        payload = await self.request("GET", "/me/player", expected_statuses={200, 204})
-        if payload is None:
+        state = await self.playback_state()
+        return None if state is None else await self.completed(state)
+
+    async def completed(self, state: PlaybackSnapshot) -> PlaybackSnapshot:
+        """Whether the song is saved and what comes next, asked at the same time."""
+
+        async def nothing() -> None:
             return None
-        state = normalize_playback(payload)
-        if state.item_id:
-            state.item_saved = await self.track_is_saved(state.item_id)
-        if self._settings.spotify_preload_next_enabled:
-            following = await self.queue_tracks(state)
-            state.next_track, state.upcoming = (following[0], following[1:]) if following else (None, [])
+
+        preload = self._settings.spotify_preload_next_enabled
+        state.item_saved, following = await asyncio.gather(
+            self.track_is_saved(state.item_id) if state.item_id else nothing(),
+            self.queue_tracks(state) if preload else nothing(),
+        )
+        state.queue_known = following is not None or not preload
+        state.next_track, state.upcoming = (following[0], following[1:]) if following else (None, [])
         return state
 
     async def playback_state(self) -> PlaybackSnapshot | None:
-        """Only the player state, in one request, for decisions inside a command."""
+        """Only the player state, in one request."""
         payload = await self.request("GET", "/me/player", expected_statuses={200, 204})
         return None if payload is None else normalize_playback(payload)
 
     async def queue(self) -> Any:
         return await self.request("GET", "/me/player/queue")
 
-    async def queue_tracks(self, state: PlaybackSnapshot | None = None) -> list[dict[str, Any]]:
-        """The next song and those after it, as far as they are certain.
+    async def queue_tracks(self, state: PlaybackSnapshot | None = None) -> list[dict[str, Any]] | None:
+        """The next song and those after it, as far as they are certain. None when the answer does not tell.
 
         With `state`, a queue that still belongs to another song counts only as far as it fits.
         """
         try:
             payload = await self.queue()
         except httpx.HTTPStatusError:
-            return []
+            return None
         queue = payload.get("queue", []) if isinstance(payload, dict) else []
         playing = payload.get("currently_playing") if isinstance(payload, dict) else None
         fits = False
@@ -307,7 +314,7 @@ class SpotifyClient:
         previews = [compact_track_preview(item) for item in queue]
         first = next((place for place, preview in enumerate(previews) if preview is not None), None)
         if first is None:
-            return []
+            return [] if fits else None
         following = [previews[first]]
         if not fits or first > 0:
             return following  # Nobody said that this queue belongs to the song, or something else comes before.

@@ -4,7 +4,8 @@ import json
 import logging
 import time
 from collections import OrderedDict, deque
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -17,7 +18,7 @@ from .config import Settings
 from .editions import Editions
 from .errors import FAILED, INVALID_PAYLOAD, error_code_for_exception, error_envelope, exception_envelope
 from .models import PlaybackSnapshot, StateEnvelope
-from .play_history import PlayHistory, playback_track_changed, track_preview_from_snapshot
+from .play_history import PlayHistory, is_track, playback_context, playback_track_changed, track_preview_from_snapshot
 from .telemetry import telemetry
 
 try:
@@ -97,6 +98,19 @@ COMMAND_RESULT_DEADLINE_SECONDS = 3.8
 class _CommandReply:
     accepted: bool = False
     sent: bool = False
+    # Sends the answer "accepted, not confirmed", for a knob that understands it.
+    tell_accepted: Callable[[], Awaitable[None]] | None = None
+
+
+@dataclass(eq=False)
+class _WaitingCommand:
+    type: str | None
+    request_id: str | None
+
+
+SKIP_COMMANDS = ("next", "previous")
+# Longer than any check after a skip. Only a fault could leave the state held for that long.
+STATE_HELD_LIMIT_SECONDS = 40.0
 
 
 # Per task, so that a REST command running at the same time cannot speak for an MQTT command.
@@ -125,6 +139,12 @@ class ConnectionBroker:
         self._mqtt_command_handler: Callable[[dict[str, Any]], Awaitable[dict[str, Any] | None]] | None = None
         self._mqtt_request_handler: Callable[[dict[str, Any]], Awaitable[dict[str, Any] | None]] | None = None
         self._mqtt_command_lock = asyncio.Lock()
+        # Those that wait for the lock, in the order in which they get it.
+        self._waiting_commands: list[_WaitingCommand] = []
+        self._running_command: _WaitingCommand | None = None
+        self._command_arrived = asyncio.Event()
+        self._state_held_until = 0.0
+        self.skip_generation = 0
         self._mqtt_command_generation = 0
         self._latest_volume_generation = 0
         self._version = 0
@@ -507,6 +527,7 @@ class ConnectionBroker:
         first_observation = not self._state_initialized
         track_changed = playback_track_changed(self.current_state, new_state)
         if new_state is not None:
+            new_state = self._keep_known_line(new_state)
             self.editions.observe(new_state, track_preview_from_snapshot(new_state))
             self._look_up_edition(new_state.next_track)
             next_track = self.editions.resolve(new_state.next_track)
@@ -535,6 +556,24 @@ class ConnectionBroker:
         self._load_older_tracks_once(new_state)
         await self.publish("playback.changed" if changed else "playback.refreshed", new_state, force_mqtt=force)
         return True
+
+    def _keep_known_line(self, state: PlaybackSnapshot) -> PlaybackSnapshot:
+        """Around a skip the queue can belong to another song than the state. That is no reason to forget."""
+        known = self.current_state
+        if state.queue_known or state.next_track or known is None or not known.next_track:
+            return state
+        if state.shuffle_state != known.shuffle_state or playback_context(state) != playback_context(known):
+            return state
+        line = [known.next_track, *known.upcoming]
+        identity = state.item_id or state.item_uri
+        if not identity:
+            return state
+        if identity != (known.item_id or known.item_uri):
+            place = next((n for n, track in enumerate(line) if is_track(track, state)), None)
+            if place is None:
+                return state
+            line = line[place + 1 :]
+        return state.model_copy(update={"next_track": line[0], "upcoming": line[1:]}) if line else state
 
     def _with_adjacent_tracks(self, state: PlaybackSnapshot) -> PlaybackSnapshot:
         update: dict[str, Any] = {}
@@ -827,7 +866,7 @@ class ConnectionBroker:
 
         async def run() -> None:
             _command_reply.set(reply)
-            async with self._mqtt_command_lock:
+            async with self._command_turn(summary.get("type"), summary.get("request_id")):
                 handler = self._mqtt_command_handler
                 if is_volume_command and generation != self._latest_volume_generation:
                     handler = superseded_volume_handler
@@ -835,13 +874,15 @@ class ConnectionBroker:
                     payload, handler, self.mqtt_topic("command_result"), "command", reply=reply
                 )
 
-        if not early_answer:
-            await run()
-            return
+        # A task in both cases. Otherwise one that needs no task could overtake one that came before it.
         work = asyncio.ensure_future(run())
+        if not early_answer:
+            await work
+            return
+        reply.tell_accepted = lambda: self._publish_unconfirmed_result(payload, reply, received_at)
         remaining = received_at + COMMAND_RESULT_DEADLINE_SECONDS - time.monotonic()
         done, _ = await asyncio.wait({work}, timeout=max(0.0, remaining))
-        if not done:
+        if not done and not reply.sent:
             # The knob is about to give up. The command goes on. The retained state shows its success, and a
             # late result its failure.
             reply.sent = True
@@ -880,6 +921,64 @@ class ConnectionBroker:
         if reply is not None:
             reply.accepted = True
 
+    async def tell_command_accepted(self) -> None:
+        """Answer the running command now, if the knob understands that the confirmation is still missing."""
+        reply = _command_reply.get()
+        if reply is not None and reply.tell_accepted is not None and not reply.sent:
+            reply.sent = True
+            await reply.tell_accepted()
+
+    @asynccontextmanager
+    async def _command_turn(self, command_type: str | None, request_id: str | None) -> AsyncIterator[None]:
+        """One command at a time, in the order in which they came."""
+        command = _WaitingCommand(command_type, request_id)
+        self._waiting_commands.append(command)
+        self._command_arrived.set()
+        try:
+            await self._mqtt_command_lock.acquire()
+        finally:
+            self._waiting_commands.remove(command)
+        self._running_command = command
+        try:
+            yield
+        finally:
+            self._running_command = None
+            self._mqtt_command_lock.release()
+
+    @property
+    def command_waits(self) -> bool:
+        return bool(self._waiting_commands)
+
+    def skip_waits(self) -> bool:
+        """Whether the command after the running one is another skip, and not only the same one sent again."""
+        if not self._waiting_commands:
+            return False
+        following = self._waiting_commands[0]
+        if following.type not in SKIP_COMMANDS:
+            return False
+        if following.request_id is None:
+            return True
+        running = self._running_command
+        known = following.request_id in self._mqtt_rpc_cache("command")
+        return not known and (running is None or running.request_id != following.request_id)
+
+    async def wait_for_skip(self) -> None:
+        while not self.skip_waits():
+            self._command_arrived.clear()
+            await self._command_arrived.wait()
+
+    def hold_state(self) -> None:
+        """From a skip until its check has ended, the regular polls would only show songs on the way."""
+        self._state_held_until = time.monotonic() + STATE_HELD_LIMIT_SECONDS
+        self.skip_generation += 1
+
+    def release_state(self) -> None:
+        self._state_held_until = 0.0
+
+    @property
+    def state_held(self) -> bool:
+        return time.monotonic() < self._state_held_until
+
     def _report_display_change(self, previous_display: str) -> None:
         if (
             self._display_active_handler is not None
@@ -894,7 +993,7 @@ class ConnectionBroker:
         It waits for the same lock and gets the same guards and confirmation, but it does not count
         as knob activity and the answer goes to its own topic.
         """
-        async with self._mqtt_command_lock:
+        async with self._command_turn(command.get("type"), command.get("request_id")):
             await self._handle_mqtt_rpc(json.dumps(command), self._mqtt_command_handler, result_topic, "command")
 
     async def _handle_mqtt_rpc(
@@ -1362,7 +1461,12 @@ class StatePoller(ActivityAwarePoller):
         self._init_waiting()
 
     async def poll_once(self) -> bool:
+        if self._broker.state_held:
+            return False
+        skips = self._broker.skip_generation
         state = await self._fetch_state()
+        if skips != self._broker.skip_generation:
+            return False  # It may be from before the skip, whose own check knows better.
         return await self._broker.publish_if_changed(state)
 
     async def _run(self) -> None:
