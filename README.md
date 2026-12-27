@@ -807,6 +807,9 @@ Firmware behavior:
   remembers the last 500 answers and what really played. `next_track` can therefore change shortly after a new
   song. Library lists get the title and cover of the played edition and keep their own `id` and `uri`, with which
   they must be started. Two editions of a recording count as one song for `previous_track`.
+- A song that was announced under one id and plays under another one keeps the announced id, title, artists, album and
+  cover, when Spotify proves that both are the same: with `linked_from`, or with an equal ISRC (`external_ids`) in the
+  queue and in the player. Both fields can be missing; then the played song is shown.
 - `previous_track` is the song before this one, to show on the way back. Spotify does not tell it, so the bridge
   remembers the last 20 songs of the same playlist or album; see [Going Back](#going-back). It is advisory, never
   the current song, and `null` when the bridge knows none.
@@ -821,6 +824,12 @@ Firmware behavior:
   - Their pictures are in `upcoming` of the [`scene`](#scene) message.
   - Another edition is shown only when the bridge knows it already; it asks when the song is the next one.
   - Songs that were skipped faster than the bridge looked become `previous_track` as if they had played.
+- With `repeat` on `context` and shuffle off, the first songs of the playlist or album follow its last one in `next_track`
+  and `upcoming`, when the bridge knows them. It sends no request for this. It knows them from the first page of a song
+  list (`playlist_tracks`), from a playlist that `select_source` started, or because the list began again before. From
+  what played, only the first song counts until a second time confirms the others, because a queue does not tell which
+  songs somebody added. They are forgotten after a day, after a restart, and when the playlist changes. Otherwise
+  `next_track` is `null` on the last song.
 - After a step back, `next_track` is the song just left, until Spotify's queue says what really comes next.
 - Use `context.display_name` for UI text. The server resolves playlist names when possible and falls
   back to album name for non-playlist or unresolved contexts.

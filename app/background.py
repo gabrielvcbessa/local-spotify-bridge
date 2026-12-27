@@ -121,6 +121,8 @@ async def lifespan(_: FastAPI):
     runtime.broker.add_mqtt_connect_hook(artwork.clear_unused_mqtt_art)
     runtime.broker.set_older_tracks_loader(runtime.spotify.older_tracks)
     runtime.broker.set_edition_lookup(runtime.spotify.playable_track, allowed=runtime.spotify.may_ask_extras)
+    runtime.spotify.as_announced = runtime.broker.editions.as_announced
+    runtime.broker.context_starts.version_of = library_payloads.playlist_version
     runtime.broker.set_playback_observer(runtime.recent_playlists.observe)
     runtime.cover_pictures.set_ready_handler(scene.pictures_changed)
     home_assistant.register()

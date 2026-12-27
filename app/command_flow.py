@@ -12,6 +12,7 @@ from .clock import clock_payload
 from .errors import FAILED, NOT_ALLOWED, SPOTIFY_BUSY, CommandRefused, DeviceNotSafeForControl, StartOutcomeUnclear, blames_device, error_envelope
 from .models import PlaybackSnapshot
 from .mqtt_commands import mqtt_command_policy, play_library_item_body, playback_body_from_mqtt
+from .play_history import playback_context
 from .recent_playlists import playing_playlist
 from .spotify import SpotifyClient
 from .store import TargetDevice
@@ -698,6 +699,8 @@ async def handle_mqtt_command(command: dict[str, Any]) -> dict[str, Any]:
             expected_playing=expected_playing,
             follow_up_delays=command_follow_up_delays(command_type, command_policy.follow_up_refresh, combined_start),
         )
+        if result["state_confirmed"] and command_type == "select_source":
+            note_first_song(command, before_state)
         if device_refresh_ok is not None:
             result["device_refresh_ok"] = device_refresh_ok
             result["published_devices"] = device_refresh_ok
@@ -716,6 +719,18 @@ async def handle_mqtt_command(command: dict[str, Any]) -> dict[str, Any]:
             command_metadata={"phase": "failed", "state_confirmed": False},
         )
         raise
+
+
+def note_first_song(command: dict[str, Any], before: PlaybackSnapshot | None) -> None:
+    """A playlist that was started without a song, not shuffled, plays its first one."""
+    state = runtime.broker.current_state
+    if state is None or state.shuffle_state is not False or command.get("offset") is not None:
+        return
+    uri = command.get("context_uri") or command.get("uri")
+    context = playback_context(state)["uri"]
+    # In the same list the old song can still be there, although the start is confirmed.
+    if uri and uri == context and (before is None or playback_context(before)["uri"] != context):
+        runtime.broker.context_starts.played(state)
 
 
 async def finish_checked_command(

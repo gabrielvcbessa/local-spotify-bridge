@@ -7,7 +7,13 @@ from . import device_targets, runtime, scene
 from .knob_mqtt import envelope, library_item_payload, library_page_payload, library_root_payload
 from .models import CompactPage
 from .mqtt_commands import playlist_id_from_uri
-from .spotify import SpotifyClient, compact_playlists, compact_recent_tracks, compact_tracks
+from .spotify import (
+    SpotifyClient,
+    compact_playlists,
+    compact_recent_tracks,
+    compact_track_preview,
+    compact_tracks,
+)
 from .tidy_names import shown_names
 
 
@@ -90,6 +96,24 @@ async def fetch_all_playlists(client: SpotifyClient) -> dict[str, Any]:
         "total": read_playlists.total,
         "next": None,
     }
+
+
+def playlist_version(uri: str) -> str | None:
+    """Spotify's mark for the present state of a playlist, from the list that is read anyway."""
+    return next((item.get("snapshot_id") for item in read_playlists.items if item.get("uri") == uri), None)
+
+
+def first_songs(payload: Any) -> list[dict[str, Any]]:
+    """The songs at the top, as long as it is certain that they play."""
+    songs = []
+    for entry in (payload.get("items") if isinstance(payload, dict) else None) or []:
+        track = (entry.get("track") or entry.get("item")) if isinstance(entry, dict) else None
+        song = compact_track_preview(track)
+        if song is None or not song["id"] or track.get("is_local"):
+            break
+        if track.get("is_playable") is not False:
+            songs.append(song)
+    return songs
 
 
 def last_playlist() -> dict[str, Any] | None:
@@ -232,7 +256,10 @@ async def build_library_page_payload(
         if not playlist_id:
             raise ValueError("playlist_tracks requires parent_uri spotify:playlist:{id}.")
         playlist_name = await client.playlist_name(playlist_id)
-        compact = as_played(compact_tracks(await client.playlist_tracks(playlist_id, limit=limit, offset=offset)))
+        payload = await client.playlist_tracks(playlist_id, limit=limit, offset=offset)
+        if offset == 0:
+            runtime.broker.context_starts.read(parent_uri, first_songs(payload))
+        compact = as_played(compact_tracks(payload))
         parent = {"id": playlist_id, "uri": parent_uri, "title": playlist_name or "Playlist"}
         parent |= shown_names(playlist_name, key="display_name", playlist=True)
         return library_page_payload(
