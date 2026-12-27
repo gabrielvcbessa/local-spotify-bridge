@@ -90,7 +90,8 @@ def knob_snapshot(
     art = knob_art_payload(state, base_url, art_options)
     next_track = knob_cached_track_payload(state.next_track, base_url, art_options)
     previous_track = knob_cached_track_payload(state.previous_track, base_url, art_options)
-    upcoming = [knob_cached_track_payload(track, base_url, art_options) for track in state.upcoming]
+    # Without `art`, to keep the message small. The pictures of these songs are in `scene`.
+    upcoming = [track | shown_names(track.get("title"), track.get("artists")) for track in state.upcoming]
 
     playback_hash = stable_hash(
         {

@@ -796,15 +796,15 @@ Firmware behavior:
 - `previous_track` is the song before this one, to show on the way back. Spotify does not tell it, so the bridge
   remembers the last 20 songs of the same playlist or album; see [Going Back](#going-back). It is advisory, never
   the current song, and `null` when the bridge knows none.
-- `upcoming`, the last field, lists 0 to 3 songs that come after `next_track`, in order and with the same fields, so
-  that the knob can show each song of several quick steps. An empty or missing list means that they are not known.
+- `upcoming`, the last field, lists 0 to 3 songs that come after `next_track`, in order and with the same fields except
+  `art`, so that the knob can show each song of several quick steps. An empty or missing list means that they are not known.
   - They come from the queue request that finds `next_track`; the bridge sends no other for them. The list ends before
     the first entry that is no song, or that repeats the playing song or one already listed. It is empty when Spotify
     does not say to which song the queue belongs.
   - It always belongs to the `track` of the same message. The bridge never announces a song before Spotify plays it.
     Right after a "next" the message can still have the old song with its old list, or the new song with what comes
     after it in an older queue, or with an empty list until the queue is there.
-  - `art` has no `mqtt_topic` and no `local_cache_path`: these covers are only made when somebody asks for them.
+  - Their pictures are in `upcoming` of the [`scene`](#scene) message.
   - Another edition is shown only when the bridge knows it already; it asks when the song is the next one.
   - Songs that were skipped faster than the bridge looked become `previous_track` as if they had played.
 - After a step back, `next_track` is the song just left, until Spotify's queue says what really comes next.

@@ -130,13 +130,13 @@ def test_the_state_message_only_grows_at_its_end():
     assert list(full)[-1] == list(snapshot(None))[-1] == "upcoming"
     assert (plain["upcoming"], snapshot(None)["upcoming"]) == ([], [])
     assert ids(full["upcoming"]) == ["c", "d", "e"]
-    assert {**full["upcoming"][1]}.keys() == full["next_track"].keys()
+    assert full["upcoming"][1].keys() == full["next_track"].keys() - {"art"}
     assert full["upcoming"][0]["display_title"] and full["upcoming"][0]["display_artist"]
     assert "display_title" not in full["upcoming"][1]
     changing = ("upcoming", "server", "payload_hash", "playback_hash")
     assert {k: v for k, v in full.items() if k not in changing} == {k: v for k, v in plain.items() if k not in changing}
     assert full["playback_hash"] != plain["playback_hash"]
-    assert len(json.dumps(full["upcoming"])) < 3_000
+    assert len(json.dumps(full["upcoming"])) < 1_500
 
 
 def test_another_upcoming_song_is_a_change():
