@@ -22,9 +22,13 @@ DEVICE = {
 class SlowSpotify:
     """`latency` for each answer; a skip shows in the player `late` seconds after it was accepted, in the queue sooner."""
 
-    def __init__(self, latency=0.03, late=0.0, songs=SONGS):
+    def __init__(self, latency=0.03, late=0.0, songs=SONGS, plays=None, restarts=False):
         self.latency, self.late, self.songs = latency, late, songs
         self.asked, self.moves, self.failures = [], [(float("-inf"), 0)], {}
+        # The edition that plays instead of the one in the queue.
+        self.plays = plays or {}
+        # Some speakers start the song again when it has played for more than three seconds.
+        self.restarts = restarts
         self.volume = 30
         self.started = time.monotonic()
 
@@ -46,9 +50,16 @@ class SlowSpotify:
         now = time.monotonic()
         return next(place for moved, place in reversed(self.moves) if moved + late <= now)
 
+    def playing(self, place):
+        return self.plays.get(self.songs[place]) or track(self.songs[place])
+
     def act(self, path, request):
         if path in ("/me/player/next", "/me/player/previous"):
-            place = self.moves[-1][1] + (1 if path.endswith("next") else -1)
+            moved, place = self.moves[-1]
+            if path.endswith("next"):
+                place += 1
+            elif not self.restarts or time.monotonic() - moved < 3:
+                place -= 1
             self.moves.append((time.monotonic(), max(0, place)))
             return httpx.Response(204)
         if path == "/me/player/volume":
@@ -63,14 +74,14 @@ class SlowSpotify:
             # The first song was at 30 seconds when all began.
             progress = int((now - moved if moved > 0 else now - self.started + 30) * 1000)
             return httpx.Response(200, json={
-                "is_playing": True, "progress_ms": min(progress, 170_000), "item": track(self.songs[place]),
+                "is_playing": True, "progress_ms": min(progress, 170_000), "item": self.playing(place),
                 "device": DEVICE | {"volume_percent": self.volume}, "shuffle_state": False, "repeat_state": "off",
                 "context": {"type": "playlist", "uri": LIST},
             })
         if path == "/me/player/queue":
             place = self.at(self.late * 0.5)
             return httpx.Response(200, json={
-                "currently_playing": track(self.songs[place]), "queue": [track(name) for name in self.songs[place + 1 :]],
+                "currently_playing": self.playing(place), "queue": [track(name) for name in self.songs[place + 1 :]],
             })
         if path.startswith("/tracks/"):
             return httpx.Response(200, json=track(path.rsplit("/", 1)[-1]))
@@ -93,7 +104,7 @@ class Bridge:
     """As it runs, with the knob's display on and a stored speaker."""
 
     def __init__(self, monkeypatch, spotify, *, display=True, target=True):
-        self.spotify, self.mqtt = spotify, Mqtt()
+        self.spotify, self.mqtt, self.presses = spotify, Mqtt(), 0
         settings = Settings(
             _env_file=None, MQTT_ENABLED=True, SPOTIFY_CLIENT_ID="i", SPOTIFY_CLIENT_SECRET="s", SPOTIFY_REFRESH_TOKEN="r"
         )
@@ -129,8 +140,9 @@ class Bridge:
         for number, command in enumerate(commands):
             if number:
                 await asyncio.sleep(gap)
+            self.presses += 1
             name, fields = command if isinstance(command, tuple) else (command, {})
-            work.append(self.send(name, f"r{number + 1}", **fields))
+            work.append(self.send(name, f"r{self.presses}", **fields))
         self.pressed = time.monotonic()
         await asyncio.gather(*work)
         await asyncio.gather(*self.broker._background_tasks)

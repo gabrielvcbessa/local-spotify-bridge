@@ -4,7 +4,7 @@ import json
 import logging
 import time
 from collections import OrderedDict, deque
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -174,6 +174,9 @@ class ConnectionBroker:
         self._mqtt_retained_payloads: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._forward_transition_expected_until = 0.0
         self._back_transition_expected_until = 0.0
+        # The skips of the last burst, until their song is there.
+        self._skip_steps: tuple[str, ...] = ()
+        self._skip_steps_until = 0.0
         self._history = PlayHistory()
         self.editions = Editions()
         self._edition_lookup: Callable[[str], Awaitable[dict[str, Any] | None]] | None = None
@@ -535,7 +538,10 @@ class ConnectionBroker:
             if next_track is not new_state.next_track or upcoming != new_state.upcoming:
                 new_state = new_state.model_copy(update={"next_track": next_track, "upcoming": upcoming})
             self._history.observe(
-                new_state, forward=self.forward_transition_expected, back=self.back_transition_expected
+                new_state,
+                forward=self.forward_transition_expected,
+                back=self.back_transition_expected,
+                steps=self.expected_steps,
             )
             new_state = self._with_adjacent_tracks(new_state)
         changed = states_are_meaningfully_different(
@@ -550,6 +556,7 @@ class ConnectionBroker:
         if track_changed:
             self.clear_forward_transition_expected()
             self.clear_back_transition_expected()
+            self.expect_steps(())
         self.current_state = new_state
         self.current_state_at_monotonic = time.monotonic()
         self._version += 1
@@ -654,6 +661,15 @@ class ConnectionBroker:
     def mark_forward_transition_expected(self, ttl_seconds: float = 12.0) -> None:
         self._forward_transition_expected_until = time.monotonic() + ttl_seconds
         self._back_transition_expected_until = 0.0
+
+    def expect_steps(self, steps: Sequence[str], ttl_seconds: float = 12.0) -> None:
+        """The next other song is where these skips lead."""
+        self._skip_steps = tuple(steps)
+        self._skip_steps_until = time.monotonic() + ttl_seconds
+
+    @property
+    def expected_steps(self) -> tuple[str, ...]:
+        return self._skip_steps if time.monotonic() < self._skip_steps_until else ()
 
     def mark_back_transition_expected(self, ttl_seconds: float = 12.0) -> None:
         self._back_transition_expected_until = time.monotonic() + ttl_seconds

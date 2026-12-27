@@ -5,11 +5,11 @@ long as the music comes from the same playlist or album. It is a good guess and 
 better, for example after a song was picked by hand. The first step back then shows it, and the guesses go.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
-from .editions import same_recording
+from .editions import same_recording, similar_name
 from .models import PlaybackSnapshot
 
 
@@ -49,8 +49,13 @@ class PlayHistory:
             return None
         return {key: value for key, value in self._ahead[-1].items() if key not in _ONLY_PREVIOUS}
 
-    def observe(self, state: PlaybackSnapshot, *, forward: bool = False, back: bool = False) -> None:
-        """Take over a new state. `forward` and `back` say that such a command is still open."""
+    def observe(
+        self, state: PlaybackSnapshot, *, forward: bool = False, back: bool = False, steps: Sequence[str] = ()
+    ) -> None:
+        """Take over a new state. `forward` and `back` say that such a command is still open.
+
+        `steps` are all "next" and "previous" since the last state, when they are known for certain.
+        """
         if not (state.item_id or state.item_uri):
             return  # Between two songs, or an advertisement.
         old = self._current
@@ -68,9 +73,14 @@ class PlayHistory:
             self._current, self._line = state, _line(state) or self._line
             return
 
+        if steps:
+            self._follow(steps, old, state)
+            self._current, self._line = state, _line(state)
+            return
+
         is_next = any(track is not None and is_track(track, state) for track in (self._next, self._last_left()))
         depth = self._depth(state)
-        skipped = self._skipped(old, state) if depth is None and not is_next and not back else []
+        skipped = self._skipped(old, state) if (depth is None or forward) and not is_next and not back else []
         expected = is_next or bool(skipped)
         if not same_playback_scope(old, state) and not _same_queue_without_context(old, state, expected, depth):
             self._restart(state)
@@ -85,6 +95,41 @@ class PlayHistory:
             self._step_forward(state, skipped)
         self._current, self._line = state, _line(state)
 
+    def _follow(self, steps: Sequence[str], old: PlaybackSnapshot, state: PlaybackSnapshot) -> None:
+        """Go to the song that the steps lead to, over the songs between."""
+        ahead = self._line or self._ahead[::-1]
+        place, seen = self._place(steps, ahead, state)
+        if place is None or not (same_playback_scope(old, state) or _same_queue_without_context(old, state, seen, None)):
+            self._restart(state)
+            if set(steps) == {"previous"} and same_playback_scope(old, state):
+                self._ahead = [track_preview_from_snapshot(old)]
+        elif place > 0:
+            self._step_forward(state, _played_in(old, ahead[: place - 1]))
+        else:
+            self._step_back(-place - 1)
+
+    def _place(self, steps: Sequence[str], ahead: list[Track], state: PlaybackSnapshot) -> tuple[int | None, bool]:
+        """How many songs further the state is, negative for back, and whether its song was found there.
+
+        The count alone is not certain: "previous" can start the same song again, and Spotify can lose a step.
+        """
+        wanted = sum(1 if step == "next" else -1 for step in steps)
+        songs: dict[int, Track] = {}
+        if "next" in steps:
+            songs |= dict(enumerate(ahead, 1))
+        if "previous" in steps:
+            songs |= {-place: track for place, track in enumerate(reversed(self._past), 1)}
+        found = [place for place, track in songs.items() if is_track(track, state)]
+        if found:
+            return min(found, key=lambda place: abs(place - wanted)), True
+        if "previous" not in steps:
+            # An edition with another name, or an unknown song. Without the song before it, better none than a wrong one.
+            return (wanted if wanted - 1 <= len(ahead) else None), False
+        for place in (wanted, wanted + 1):
+            if place in songs and similar_name(songs[place], track_preview_from_snapshot(state) or {}):
+                return place, True
+        return None, False
+
     def _another_song(self, old: PlaybackSnapshot, state: PlaybackSnapshot) -> bool:
         """Another edition of the same song is no other song, unless it stands in the list after it."""
         if not playback_track_changed(old, state):
@@ -96,9 +141,7 @@ class PlayHistory:
         """The songs that several quick steps passed before the bridge saw them. They are the way back."""
         for place, track in enumerate(self._line):
             if is_track(track, state):
-                context = playback_context(old)
-                place_of_play = {"context_type": context["type"], "context_uri": context["uri"], "album_uri": None}
-                return [passed | place_of_play for passed in self._line[:place]]
+                return _played_in(old, self._line[:place])
         return []
 
     def _depth(self, state: PlaybackSnapshot) -> int | None:
@@ -130,9 +173,9 @@ class PlayHistory:
     def _step_forward(self, state: PlaybackSnapshot, skipped: list[Track]) -> None:
         self._past += [track_preview_from_snapshot(self._current), *skipped]
         del self._past[:-HISTORY_LIMIT]
-        left = self._last_left()
-        if left is not None and is_track(left, state):
-            self._ahead.pop()
+        steps = len(skipped) + 1
+        if len(self._ahead) >= steps and is_track(self._ahead[-steps], state):
+            del self._ahead[-steps:]
         else:
             self._ahead = []
 
@@ -197,6 +240,12 @@ def older_tracks(payload: Any, state: PlaybackSnapshot, preview: Callable[[Any],
 
 def _line(state: PlaybackSnapshot) -> list[Track]:
     return [state.next_track, *state.upcoming] if state.next_track else []
+
+
+def _played_in(state: PlaybackSnapshot, tracks: list[Track]) -> list[Track]:
+    """Songs of the queue, as if they had played where this one plays."""
+    context = playback_context(state)
+    return [track | {"context_type": context["type"], "context_uri": context["uri"], "album_uri": None} for track in tracks]
 
 
 def is_track(track: Track, state: PlaybackSnapshot) -> bool:

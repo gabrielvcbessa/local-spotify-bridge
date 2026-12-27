@@ -238,3 +238,82 @@ def test_songs_on_the_way_are_told_from_the_last_one():
     four = skips.Burst(before, 100.0, ["next"] * 4)
     assert four.judge(song("d"), "c", 101.0) == (False, "track_not_settled")
     assert four.judge(song("e"), "e", 101.0) == (True, "track_changed")
+
+
+# The way back after several quick skips
+
+
+def around(made):
+    state = made.broker.current_state
+    return tuple(found and found["id"] for found in (state.previous_track, state.next_track)), state.item_id
+
+
+async def walk(made, *bursts):
+    """After each burst: the song, the one before it and the one after it."""
+    seen = []
+    for burst in bursts:
+        await made.press(*[{"n": "next", "p": "previous"}[step] for step in burst])
+        (before, after), playing = around(made)
+        seen.append(f"{before or '-'}{playing}{after or '-'}")
+    return seen
+
+
+@pytest.mark.parametrize(
+    "bursts, seen",
+    [
+        (["n", "nnn", "p"], ["abc", "def", "cde"]),
+        (["n", "nnn", "pp"], ["abc", "def", "bcd"]),
+        (["n", "nnn", "ppp"], ["abc", "def", "abc"]),
+        (["nnn", "pp", "nn", "ppp"], ["cde", "abc", "cde", "-ab"]),
+        (["nnn", "p", "p", "p"], ["cde", "bcd", "abc", "-ab"]),
+        (["nnnn", "pppp"], ["def", "-ab"]),
+        (["nnnnn", "ppp"], ["efg", "bcd"]),
+        (["nnp", "n", "p"], ["abc", "bcd", "abc"]),
+        (["nnn", "ppn", "pnn"], ["cde", "bcd", "cde"]),
+        (["nn", "pn", "npp"], ["bcd", "bcd", "abc"]),
+    ],
+)
+async def test_the_way_back(monkeypatch, bursts, seen):
+    made = await bridge(monkeypatch, latency=0.01, late=0.03)
+    assert await walk(made, *bursts) == seen
+
+
+async def test_a_song_that_has_played_before_can_be_the_target(monkeypatch):
+    """The list was played once already, so that the songs ahead are known as past ones as well."""
+    made = await bridge(monkeypatch, latency=0.01, songs=list("eabcdefgh"))
+    assert await walk(made, "n", "n", "nnn", "pp") == ["eab", "abc", "def", "bcd"]
+
+
+def edition(name, title, *more_artists):
+    return track(name) | {"name": title, "artists": [{"name": artist} for artist in ("Artist", *more_artists)]}
+
+
+async def test_other_editions_with_other_names(monkeypatch):
+    """The queue names "Song", and "Song (feat. X)" plays."""
+    plays = {name: edition(name.upper(), f"Song {name} (feat. Somebody)", "Somebody") for name in "bce"}
+    made = await bridge(monkeypatch, latency=0.01, plays=plays)
+    assert await walk(made, "n", "nnn", "pp", "p") == ["aBc", "dEf", "BCd", "aBc"]
+
+
+async def test_more_skips_than_known_songs_show_no_wrong_previous_song(monkeypatch):
+    made = await bridge(monkeypatch, latency=0.01)
+    assert await walk(made, "n" * 7, "n") == ["-hi", "hij"]
+
+
+async def test_a_speaker_that_starts_the_song_again_first(monkeypatch):
+    made = await bridge(monkeypatch, latency=0.01, restarts=True)
+    await walk(made, "nnn")
+    made.spotify.moves[-1] = (made.spotify.moves[-1][0] - 5, 3)
+    assert await walk(made, "pp", "p") == ["bcd", "abc"]
+
+
+async def test_after_a_refused_last_skip_the_way_back_is_known(monkeypatch):
+    made = await bridge(monkeypatch, latency=0.01, songs=list("cabcdef"))
+    await walk(made, "n")
+    real = made.spotify.act
+    monkeypatch.setattr(
+        made.spotify, "act",
+        lambda path, request: httpx.Response(403, json={})
+        if path == NEXT and made.spotify.paths().count(NEXT) == 4 else real(path, request),
+    )
+    assert await walk(made, "nnn", "p") == ["bcd", "abc"]

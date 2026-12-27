@@ -118,6 +118,9 @@ def take_burst() -> Burst:
     if burst is None:
         before = runtime.broker.current_state
         burst = Burst(before.model_copy(deep=True) if before is not None else None, runtime.broker.current_state_at_monotonic)
+        # The song of an earlier skip never came. Whether it still does, nobody knows.
+        burst.exact = not runtime.broker.expected_steps
+        runtime.broker.expect_steps(())
     runtime.broker.hold_state()
     return burst
 
@@ -126,6 +129,12 @@ def leave_burst(burst: Burst) -> None:
     """For the next command. The regular polls keep waiting."""
     global _left
     _left = burst
+
+
+def tell_steps(burst: Burst) -> None:
+    """For the way back: the songs between never show, only the skips tell that they were passed."""
+    if burst.exact:
+        runtime.broker.expect_steps(burst.steps)
 
 
 def end_burst() -> None:
@@ -260,7 +269,9 @@ async def check(client: SpotifyClient, burst: Burst) -> Check:
                 if not isinstance(exc, TimeoutError):
                     broker.mark_spotify_error(exc)
                 state.queue_known = False  # The song is worth more than what comes after it.
+        tell_steps(burst)
         published = await broker.publish_if_changed(state, force=True)
         if reason == "track_restarted" or (confirmed and identity(state) == identity(burst.before)):
             broker.clear_back_transition_expected()
+            broker.expect_steps(())
     return Check(confirmed and published, reason, published, time.monotonic() - started_at)
