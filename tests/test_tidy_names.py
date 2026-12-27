@@ -202,3 +202,22 @@ def test_the_longest_names_fit_the_packet_of_the_knob():
     """The older firmware takes 12 KiB. Accents become six bytes each."""
     snapshot, control = messages("CORAÇÃO À ÉPOCA DE VERÃO " * 8, ["MC JOÃO DA CONCEIÇÃO"] * 5, "SERTÃO É PAIXÃO " * 7)
     assert max(len(json.dumps(message)) for message in (snapshot, control)) < 12 * 1024
+
+
+@pytest.mark.parametrize(
+    ("name", "shown"),
+    [
+        ("Don'T Speak", "Don't Speak"),
+        ("What'S Up", "What's Up"),
+        ("I'M Yours", "I'm Yours"),
+        ("We’Re Here - They'Ll Know", "We’re Here - They'll Know"),
+        ("Sweet Child O' Mine", "Sweet Child O' Mine"),
+        ("Rock'N'Road Acústico", "Rock'N'Road Acústico"),
+        ("Copo D'Água", "Copo D'Água"),
+        ("Rapper'S Delight", "Rapper's Delight"),
+        ("O'Shea", "O'Shea"),
+        ("DON'T Speak", "DON'T Speak"),
+    ],
+)
+def test_wrong_capital_after_an_apostrophe(name, shown):
+    assert tidy_title(name) == shown
