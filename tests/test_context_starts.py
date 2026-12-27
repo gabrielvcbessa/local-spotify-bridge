@@ -261,6 +261,25 @@ async def test_an_edition_known_before_the_skip_stays_the_one_that_plays(monkeyp
     assert shown(made)[0] == "B"
 
 
+async def test_the_answer_with_the_title_that_was_asked_for_keeps_it_when_the_player_names_it_differently(monkeypatch):
+    """Seen on 27 December: /tracks/b gives id "B" with the title of "b"; the player names "B" differently."""
+    made = await bridge(monkeypatch, plays={"b": twin(**CODE)})
+    made.spotify.queued["b"] = track("b") | CODE
+    made.broker.editions.learn("b", normal_preview(track("b") | {"id": "B", "uri": "spotify:track:B"}))
+    await poll(made)
+    for _ in range(2):
+        announced = made.broker.current_state.next_track
+        assert (announced["id"], announced["title"]) == ("B", "Song b")
+        await made.press("next")
+        assert (shown(made)[0], made.broker.current_state.title) == ("B", "Song b")
+        await poll(made)
+        assert (shown(made)[0], made.broker.current_state.title) == ("B", "Song b")
+        await made.press("next")
+        assert made.broker.current_state.previous_track["title"] == "Song b"
+        await made.press("previous")
+        await made.press("previous")
+
+
 def normal_preview(item):
     from app.spotify import compact_track_preview
 

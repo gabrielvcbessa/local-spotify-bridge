@@ -82,12 +82,20 @@ class Editions:
                 (
                     track
                     for track in self._announced
-                    if track.get("id") and (track["id"] == asked or (code and self._codes.get(track["id"]) == code))
+                    if track.get("id")
+                    and (
+                        track["id"] == asked
+                        or (code and self._codes.get(track["id"]) == code)
+                        or (self._playable(track["id"]) or {}).get("id") == state.item_id
+                    )
                 ),
                 None,
             )
-            if shown is None or self._playable(shown["id"]) is not None:
-                return state  # Not proven, or the knob was told the played edition already.
+            if shown is None:
+                return state  # Not proven.
+            # What the knob was told: the played edition, when it was known. Its answer can carry the title of
+            # the edition that was asked for, while the player names the same id differently.
+            shown = self.resolve(shown) or shown
             self._shown_as[state.item_id] = shown
             while len(self._shown_as) > self._limit:
                 self._shown_as.popitem(last=False)
