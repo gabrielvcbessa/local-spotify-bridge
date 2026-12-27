@@ -59,6 +59,7 @@ def knob_snapshot(
                 "spotify_configured": spotify_configured,
                 "updated_at_ms": updated_at_ms,
             },
+            "upcoming": [],
         }
         return snapshot
 
@@ -89,6 +90,8 @@ def knob_snapshot(
     art = knob_art_payload(state, base_url, art_options)
     next_track = knob_cached_track_payload(state.next_track, base_url, art_options)
     previous_track = knob_cached_track_payload(state.previous_track, base_url, art_options)
+    # Without `art`, to keep the message small. The pictures of these songs are in `scene`.
+    upcoming = [track | shown_names(track.get("title"), track.get("artists")) for track in state.upcoming]
 
     playback_hash = stable_hash(
         {
@@ -102,6 +105,7 @@ def knob_snapshot(
             "device": device,
             "modes": modes,
         }
+        | ({"upcoming": upcoming} if upcoming else {})
     )
     final_art_hash = art_hash or stable_hash(art)
     if art is not None:
@@ -128,6 +132,8 @@ def knob_snapshot(
             "spotify_configured": spotify_configured,
             "updated_at_ms": updated_at_ms,
         },
+        # At the end, because older firmware takes the first field with a name.
+        "upcoming": upcoming,
     }
 
 

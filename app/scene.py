@@ -7,7 +7,7 @@ import logging
 from typing import Any
 
 from . import device_targets, library_payloads, runtime
-from .cover_pictures import description_path, state_covers
+from .cover_pictures import description_path, state_covers, upcoming_covers
 from .display_names import display_names
 from .knob_mqtt import envelope
 from .models import PlaybackSnapshot
@@ -29,6 +29,7 @@ def scene_payload(state: PlaybackSnapshot | None, *, version: int) -> dict[str, 
         "repeat": REPEAT_MODES.get(state.repeat_state or "") if state else None,
         "pictures": _pictures(state),
         "last": None if state is not None and state.is_playing else last_played(),
+        "upcoming": _upcoming_pictures(state),
     }
     return envelope(version=version, payload=payload)
 
@@ -89,15 +90,23 @@ def _pictures(state: PlaybackSnapshot | None) -> dict[str, Any] | None:
     """For each song null without a cover: the knob has a light of its own for that."""
     if not runtime.cover_pictures.enabled:
         return None
+    return {place: _picture(cover) for place, cover in state_covers(state).items()}
+
+
+def _upcoming_pictures(state: PlaybackSnapshot | None) -> list[dict[str, Any] | None]:
+    """As many entries as `upcoming` in the `state` message, unless there are no pictures at all."""
+    if not runtime.cover_pictures.enabled:
+        return []
+    return [_picture(cover) for cover in upcoming_covers(state)]
+
+
+def _picture(cover: tuple[str, str] | None) -> dict[str, Any] | None:
+    if cover is None:
+        return None
     return {
-        place: {
-            "image_id": cover[0],
-            "path": description_path(cover[0]),
-            "state": runtime.cover_pictures.state_of(cover[0]),
-        }
-        if cover
-        else None
-        for place, cover in state_covers(state).items()
+        "image_id": cover[0],
+        "path": description_path(cover[0]),
+        "state": runtime.cover_pictures.state_of(cover[0]),
     }
 
 
@@ -122,5 +131,5 @@ async def update_scene(state: PlaybackSnapshot | None, *, force: bool = False) -
 
 async def pictures_changed(image_id: str) -> None:
     state = runtime.broker.current_state
-    if any(cover and cover[0] == image_id for cover in state_covers(state).values()):
+    if any(cover and cover[0] == image_id for cover in (*state_covers(state).values(), *upcoming_covers(state))):
         await publish_scene(state)

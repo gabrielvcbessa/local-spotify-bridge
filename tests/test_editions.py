@@ -184,7 +184,7 @@ async def test_a_queue_with_the_other_edition_is_not_a_late_one(bridge):
 
     bridge.client.queue = queue
     state = normalize_playback({"item": track("live-new")})
-    assert (await bridge.client.next_queue_track(state))["id"] == "b"
+    assert (await bridge.client.queue_tracks(state))[0]["id"] == "b"
 
 
 async def test_lists_show_the_edition_and_start_with_their_own(monkeypatch, bridge):

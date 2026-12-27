@@ -502,7 +502,7 @@ When `SPOTIFY_PRELOAD_NEXT_ENABLED=true`, playback refreshes also make a best-ef
 Spotify's queue endpoint and expose the first upcoming track as `next_track` in `/v1/state`,
 `/v1/knob/snapshot`, WebSocket, and MQTT state payloads. This is advisory preload data: queue,
 shuffle, repeat, and Connect device behavior can change before the next command lands, so firmware
-should treat `next_track` as optional.
+should treat `next_track` as optional. Up to three songs after it, from the same answer, are in `upcoming`.
 
 Artwork endpoints:
 
@@ -612,7 +612,9 @@ GET /v1/knob/pictures/<image_id>/<name>.jpg?v=<version>
 `bytes`. Use the `path` from there: with the right `v` the answer may be kept forever. Every answer has a strong `ETag`; `If-None-Match`
 gives 304.
 
-The bridge makes the pictures ahead for the current, the next and the previous song. This takes about half a
+The bridge makes the pictures ahead for the current, the next and the previous song, and then for up to three songs
+after the next one. While a playlist plays, each new song needs at most one new cover, none on the same album; a new
+playlist needs up to five. This takes about half a
 second for one cover, more on a slow server. A request for pictures that do not exist yet waits for them: the
 JSON for all of them, a JPEG only for itself. `full` is drawn first and is done after a sixth of the time. A device
 that shows it can therefore ask for `/v1/knob/pictures/<image_id>/full.jpg`, without `v`, as soon as a song
@@ -625,7 +627,7 @@ until nothing was asked for 5 seconds.
 
 The current song goes before all others: a neighbour that is being drawn is given up for it, and made again later.
 Status 502 or 503 comes with `Retry-After`; a failure is not tried
-again for a minute. While the song is current, next or previous the bridge then tries again by itself, with
+again for a minute. While the song is current, next, previous or upcoming the bridge then tries again by itself, with
 growing pauses, and `scene` tells when it worked.
 
 The JPEGs are baseline. `light`, `glow` and `full` have full colour resolution, and are at most 2 of 255 away from the
@@ -769,14 +771,15 @@ It returns one compact render payload with deterministic hashes:
     "ok": true,
     "spotify_configured": true,
     "updated_at_ms": 1783301820991
-  }
+  },
+  "upcoming": []
 }
 ```
 
 Firmware behavior:
 
 - `payload_hash` changes when anything render-relevant changes.
-- `playback_hash` changes when track text, optional `next_track` or `previous_track`, context
+- `playback_hash` changes when track text, optional `next_track`, `previous_track` or `upcoming`, context
   id/name/display name, play state, device, volume, shuffle, or repeat changes.
 - `art.version` changes when the source art id or processing recipe changes.
 - `art.hash` and top-level `art_hash` are the SHA-256 of the final processed RGB565 bytes.
@@ -793,11 +796,22 @@ Firmware behavior:
 - `previous_track` is the song before this one, to show on the way back. Spotify does not tell it, so the bridge
   remembers the last 20 songs of the same playlist or album; see [Going Back](#going-back). It is advisory, never
   the current song, and `null` when the bridge knows none.
+- `upcoming`, the last field, lists 0 to 3 songs that come after `next_track`, in order and with the same fields except
+  `art`, so that the knob can show each song of several quick steps. An empty or missing list means that they are not known.
+  - They come from the queue request that finds `next_track`; the bridge sends no other for them. The list ends before
+    the first entry that is no song, or that repeats the playing song or one already listed. It is empty when Spotify
+    does not say to which song the queue belongs.
+  - It always belongs to the `track` of the same message. The bridge never announces a song before Spotify plays it.
+    Right after a "next" the message can still have the old song with its old list, or the new song with what comes
+    after it in an older queue, or with an empty list until the queue is there.
+  - Their pictures are in `upcoming` of the [`scene`](#scene) message.
+  - Another edition is shown only when the bridge knows it already; it asks when the song is the next one.
+  - Songs that were skipped faster than the bridge looked become `previous_track` as if they had played.
 - After a step back, `next_track` is the song just left, until Spotify's queue says what really comes next.
 - Use `context.display_name` for UI text. The server resolves playlist names when possible and falls
   back to album name for non-playlist or unresolved contexts.
 - A name in capitals, or with words about the edition, comes a second time in a clean form: `display_title` and `display_artist` in `track`,
-  `next_track`, `previous_track` and at the top of `control_state`; `display_title` in `context`; `display_name`
+  `next_track`, `previous_track`, each entry of `upcoming` and at the top of `control_state`; `display_title` in `context`; `display_name`
   for playlists and songs in library lists (songs also `display_artist`), and for the playlist a page belongs to.
   These fields are there **only when they differ**: without one, show the real name. The real names stay as Spotify
   sends them, and only they belong in commands and comparisons. `scene` has no such names.
@@ -919,7 +933,10 @@ firmware does not subscribe to it. It is sent on every change, on `refresh`, and
     "next": { "image_id": "...", "path": "/v1/knob/pictures/<image_id>.json", "state": "preparing" },
     "previous": null
   },
-  "last": null
+  "last": null,
+  "upcoming": [
+    { "image_id": "...", "path": "/v1/knob/pictures/<image_id>.json", "state": "preparing" }
+  ]
 }
 ```
 
@@ -931,6 +948,8 @@ firmware does not subscribe to it. It is sent on every change, on `refresh`, and
 - `playlist.index` counts from 0 in the order of the last `library/playlists` message; compare the `uri` as well. It is `null` for a playlist outside of
   the library, and until the list was read once.
 - `repeat` is `off`, `all` or `one`.
+- `upcoming` has the pictures of the songs in `upcoming` of the `state` message, in the same order, each in the form
+  of `pictures.next`. It is empty without such songs and with `COVER_PICTURES_ENABLED=false`.
 - A song without a cover has `null`. `state` is `ready`, `preparing` or `failed`. `pictures` is `null` when
   `COVER_PICTURES_ENABLED=false`.
 

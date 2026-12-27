@@ -27,10 +27,15 @@ class PlayHistory:
         # Songs that were left by going back. The last one comes next.
         self._ahead: list[Track] = []
         self._current: PlaybackSnapshot | None = None
-        self._next: Track | None = None
+        # The next song and those after it, as Spotify told them for the current one.
+        self._line: list[Track] = []
         # Changes when what lies below the known songs is no longer what played before them.
         self._session = 0
         self._first: Track | None = None
+
+    @property
+    def _next(self) -> Track | None:
+        return self._line[0] if self._line else None
 
     @property
     def previous(self) -> Track | None:
@@ -60,12 +65,14 @@ class PlayHistory:
                 return
             if state.shuffle_state != old.shuffle_state:
                 self._ahead = []
-            self._current, self._next = state, state.next_track or self._next
+            self._current, self._line = state, _line(state) or self._line
             return
 
         is_next = any(track is not None and is_track(track, state) for track in (self._next, self._last_left()))
         depth = self._depth(state)
-        if not same_playback_scope(old, state) and not _same_queue_without_context(old, state, is_next, depth):
+        skipped = self._skipped(old, state) if depth is None and not is_next and not back else []
+        expected = is_next or bool(skipped)
+        if not same_playback_scope(old, state) and not _same_queue_without_context(old, state, expected, depth):
             self._restart(state)
             return
         if self._went_back(old, is_next, depth, forward=forward, back=back):
@@ -75,8 +82,8 @@ class PlayHistory:
             self._past, self._ahead = [], [track_preview_from_snapshot(old)]
             self._session += 1
         else:
-            self._step_forward(state)
-        self._current, self._next = state, state.next_track
+            self._step_forward(state, skipped)
+        self._current, self._line = state, _line(state)
 
     def _another_song(self, old: PlaybackSnapshot, state: PlaybackSnapshot) -> bool:
         """Another edition of the same song is no other song, unless it stands in the list after it."""
@@ -84,6 +91,15 @@ class PlayHistory:
             return False
         listed = self._next is not None and _is_same_id(self._next, state)
         return listed or not _is_current(track_preview_from_snapshot(old) or {}, state)
+
+    def _skipped(self, old: PlaybackSnapshot, state: PlaybackSnapshot) -> list[Track]:
+        """The songs that several quick steps passed before the bridge saw them. They are the way back."""
+        for place, track in enumerate(self._line):
+            if is_track(track, state):
+                context = playback_context(old)
+                place_of_play = {"context_type": context["type"], "context_uri": context["uri"], "album_uri": None}
+                return [passed | place_of_play for passed in self._line[:place]]
+        return []
 
     def _depth(self, state: PlaybackSnapshot) -> int | None:
         for matches in (_is_same_id, is_track):
@@ -111,8 +127,8 @@ class PlayHistory:
         self._past.pop()
         del self._ahead[:-HISTORY_LIMIT]
 
-    def _step_forward(self, state: PlaybackSnapshot) -> None:
-        self._past.append(track_preview_from_snapshot(self._current))
+    def _step_forward(self, state: PlaybackSnapshot, skipped: list[Track]) -> None:
+        self._past += [track_preview_from_snapshot(self._current), *skipped]
         del self._past[:-HISTORY_LIMIT]
         left = self._last_left()
         if left is not None and is_track(left, state):
@@ -125,7 +141,7 @@ class PlayHistory:
 
     def _restart(self, state: PlaybackSnapshot) -> None:
         self._past, self._ahead = [], []
-        self._current, self._next = state, state.next_track
+        self._current, self._line = state, _line(state)
         self._first = track_preview_from_snapshot(state)
         self._session += 1
 
@@ -138,7 +154,7 @@ class PlayHistory:
         def add(tracks: list[Track]) -> bool:
             if session != self._session:
                 return False
-            while tracks and first is not None and _is_same_song(tracks[-1], first):
+            while tracks and first is not None and is_same_song(tracks[-1], first):
                 tracks = tracks[:-1]
             self._past = [*tracks, *self._past][-HISTORY_LIMIT:]
             return bool(tracks)
@@ -174,9 +190,13 @@ def older_tracks(payload: Any, state: PlaybackSnapshot, preview: Callable[[Any],
             break
         album = item["track"].get("album") or {}
         track |= {"context_type": context["type"], "context_uri": context["uri"], "album_uri": album.get("uri")}
-        if not tracks or not _is_same_song(tracks[-1], track):
+        if not tracks or not is_same_song(tracks[-1], track):
             tracks.append(track)
     return tracks[::-1]
+
+
+def _line(state: PlaybackSnapshot) -> list[Track]:
+    return [state.next_track, *state.upcoming] if state.next_track else []
 
 
 def is_track(track: Track, state: PlaybackSnapshot) -> bool:
@@ -185,7 +205,7 @@ def is_track(track: Track, state: PlaybackSnapshot) -> bool:
     return _is_same_id(track, state) or same_recording(track, playing)
 
 
-def _is_same_song(one: Track, other: Track) -> bool:
+def is_same_song(one: Track, other: Track) -> bool:
     return bool(one.get("uri") and one["uri"] == other.get("uri")) or same_recording(one, other)
 
 

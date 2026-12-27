@@ -96,6 +96,11 @@ def state_covers(state: PlaybackSnapshot | None) -> dict[str, tuple[str, str] | 
     return covers
 
 
+def upcoming_covers(state: PlaybackSnapshot | None) -> list[tuple[str, str] | None]:
+    """The same for the songs after the next one, in order."""
+    return [_cover(track.get("album_art_id"), track.get("album_art_url")) for track in state.upcoming] if state else []
+
+
 def _cover(image_id: Any, url: Any) -> tuple[str, str] | None:
     if not isinstance(image_id, str) or not isinstance(url, str) or not IMAGE_ID.fullmatch(image_id):
         return None
@@ -120,7 +125,7 @@ class CoverPictures:
         self._urls: OrderedDict[str, str] = OrderedDict()
         self._failed: dict[str, tuple[float, PicturesUnavailable]] = {}
         self._tasks: dict[str, asyncio.Task[SongPictures]] = {}
-        # The covers of the current, next and previous song, most urgent first.
+        # The covers of the current, next, previous and upcoming songs, most urgent first.
         self._shown: list[str] = []
         # Started only because they were shown. They are dropped when they no longer are.
         self._ahead_only: set[str] = set()
@@ -154,10 +159,12 @@ class CoverPictures:
         return "failed" if self._recent_failure(image_id) else "preparing"
 
     def prepare(self, state: PlaybackSnapshot | None) -> None:
-        """Make the pictures for this and the neighbouring songs, without waiting for them."""
+        """Make the pictures for this song, its neighbours and those after them, without waiting for them."""
         if not self.enabled:
             return
-        covers = [cover for cover in state_covers(state).values() if cover is not None]
+        covers = [
+            cover for cover in (*state_covers(state).values(), *upcoming_covers(state)) if cover is not None
+        ]
         for image_id, url in covers:
             self._remember_url(image_id, url)
         self._shown = list(dict.fromkeys(image_id for image_id, _ in covers))
