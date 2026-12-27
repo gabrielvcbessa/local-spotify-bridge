@@ -1,6 +1,7 @@
 """Names in capitals, written calmly. Everything else keeps every byte, and commands use the real name.
 
-A name is cut into parts at " - ", brackets and "/". Only a part in which no word has a small letter is changed.
+A name is cut into parts at " - ", brackets and "/". Only a part in which no word has a small letter is changed;
+elsewhere only the wrong capital in "Don'T" is.
 In such a part each word gets a capital, and small words such as "de" or "of" get none inside it. What stays in
 capitals: the abbreviations in _KEEP, words without a vowel (TKN), words with a digit (G15), initials (R.E.M.)
 and Roman numerals. So "HUMBLE." becomes "Humble.", and "DNA." stays. A whole name of one word with at most
@@ -22,6 +23,8 @@ _WORD = re.compile(r"[^\W_](?:[\w*]|['’&.-](?=[^\W_]))*")
 _GUEST = re.compile(r"(?<!\S)(?:feat\.?|ft\.?|part\.)(?=\s)", re.IGNORECASE)
 _BETWEEN_ARTISTS = re.compile(r"(\s*,\s+|\s+(?:&|\+|e|and|x)\s+)", re.IGNORECASE)
 _INITIALS = re.compile(r"[^\W\d_](?:[.&][^\W\d_])+")
+# "Don'T Speak", "What'S Up", "I'M Yours": a machine gave the ending of a short form its capital.
+_ENDING = re.compile(r"(?:(?<=[a-zà-öø-ÿ])|(?<=\bI))(['’])(T|S|M|D|Re|Ve|Ll|RE|VE|LL)(?!\w|['’])")
 _ROMAN = re.compile(r"(?=[IVX])X{0,3}(?:IX|IV|V?I{0,3})")
 _VOWEL = re.compile(r"[AEIOUYÀ-ÆÈ-ÏÒ-ÖØ-Ý]")
 
@@ -52,7 +55,8 @@ def tidy_title(name: str) -> str:
     """The name of a song, an album or a playlist."""
     if len(name.split()) == 1 and len(_letters(name)) <= _SHORT_NAME:
         return name
-    return "".join(_tidy_part(part) if index % 2 == 0 else part for index, part in enumerate(_PARTS.split(name)))
+    tidied = "".join(_tidy_part(part) if index % 2 == 0 else part for index, part in enumerate(_PARTS.split(name)))
+    return _ENDING.sub(lambda ending: ending[0].lower(), tidied)
 
 
 @lru_cache(maxsize=2048)
