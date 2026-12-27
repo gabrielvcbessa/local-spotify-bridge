@@ -29,7 +29,8 @@ class Editions:
         # Id in the list -> the song that plays. A song that plays as itself is known too.
         self._plays: OrderedDict[str, Track] = OrderedDict()
         self._playing: str | None = None
-        self._announced: Track | None = None
+        # The next song and those after it.
+        self._announced: list[Track] = []
 
     def __len__(self) -> int:
         return len(self._plays)
@@ -50,14 +51,16 @@ class Editions:
         if not state.item_id or playing is None:
             return
         if state.item_id != self._playing:
-            announced = self._announced
-            if announced is not None and announced.get("id") != state.item_id and same_recording(announced, playing):
-                self.learn(announced.get("id"), playing)
+            if all(track.get("id") != state.item_id for track in self._announced):
+                announced = next((track for track in self._announced if same_recording(track, playing)), None)
+                if announced is not None:
+                    self.learn(announced.get("id"), playing)
             if self.knows(state.item_id):
                 self.learn(state.item_id, playing)  # It plays as itself, whatever was known.
             self.learn(linked_from(state.raw.get("item") if isinstance(state.raw, dict) else None), playing)
-            self._playing, self._announced = state.item_id, None
-        self._announced = state.next_track or self._announced
+            self._playing, self._announced = state.item_id, []
+        if state.next_track:
+            self._announced = [state.next_track, *state.upcoming]
 
     def resolve(self, track: Track | None) -> Track | None:
         """The same track with the fields of the edition that will play."""

@@ -318,7 +318,7 @@ async def test_a_late_queue_counts_only_as_far_as_it_fits(playing, queue, expect
         return {"currently_playing": track(playing) if playing else None, "queue": [track(name) for name in queue]}
 
     client.queue = answer
-    found = await client.next_queue_track(song("b"))
+    found = next(iter(await client.queue_tracks(song("b"))), None)
     assert (found and found["id"]) == expected
 
 

@@ -11,10 +11,14 @@ from .config import Settings
 from .editions import same_recording
 from .image_fetch import fetch_image
 from .models import CompactLibraryItem, CompactPage, PlaybackSnapshot
-from .play_history import HISTORY_LIMIT, older_tracks
+from .play_history import HISTORY_LIMIT, is_same_song, older_tracks, track_preview_from_snapshot
 from .rate_limit import SpotifyRateLimiter
 from .store import RuntimeStore, TargetDevice
 from .telemetry import telemetry
+
+
+# After the next one.
+UPCOMING_TRACKS = 3
 
 
 class SpotifyNotConfigured(RuntimeError):
@@ -262,7 +266,8 @@ class SpotifyClient:
         if state.item_id:
             state.item_saved = await self.track_is_saved(state.item_id)
         if self._settings.spotify_preload_next_enabled:
-            state.next_track = await self.next_queue_track(state)
+            following = await self.queue_tracks(state)
+            state.next_track, state.upcoming = (following[0], following[1:]) if following else (None, [])
         return state
 
     async def playback_state(self) -> PlaybackSnapshot | None:
@@ -273,14 +278,18 @@ class SpotifyClient:
     async def queue(self) -> Any:
         return await self.request("GET", "/me/player/queue")
 
-    async def next_queue_track(self, state: PlaybackSnapshot | None = None) -> dict[str, Any] | None:
-        """With `state`, a queue that still belongs to another song counts only as far as it fits."""
+    async def queue_tracks(self, state: PlaybackSnapshot | None = None) -> list[dict[str, Any]]:
+        """The next song and those after it, as far as they are certain.
+
+        With `state`, a queue that still belongs to another song counts only as far as it fits.
+        """
         try:
             payload = await self.queue()
         except httpx.HTTPStatusError:
-            return None
+            return []
         queue = payload.get("queue", []) if isinstance(payload, dict) else []
         playing = payload.get("currently_playing") if isinstance(payload, dict) else None
+        fits = False
         if state is not None and state.item_id and isinstance(playing, dict) and playing.get("id"):
             # The queue can name another edition of the same song, with another id.
             song = {"title": state.title, "artists": state.artists, "duration_ms": state.duration_ms}
@@ -290,14 +299,29 @@ class SpotifyClient:
                     return False
                 return item.get("id") == state.item_id or same_recording(compact_track_preview(item) or {}, song)
 
-            if not is_playing(playing) and playing.get("name") != state.title:
+            fits = is_playing(playing)
+            if not fits and playing.get("name") != state.title:
                 place = next((n for n, item in enumerate(queue) if is_playing(item)), None)
-                queue = [] if place is None else queue[place + 1 :]
-        for item in queue:
-            preview = compact_track_preview(item)
-            if preview is not None:
-                return preview
-        return None
+                fits = place is not None
+                queue = queue[place + 1 :] if fits else []
+        previews = [compact_track_preview(item) for item in queue]
+        first = next((place for place, preview in enumerate(previews) if preview is not None), None)
+        if first is None:
+            return []
+        following = [previews[first]]
+        if not fits or first > 0:
+            return following  # Nobody said that this queue belongs to the song, or something else comes before.
+        known = [track_preview_from_snapshot(state)]
+        if is_same_song(known[0], following[0]):
+            return following  # The song that plays, again: with it Spotify repeats or fills up.
+        known += following
+        for preview in previews[first + 1 : first + 1 + UPCOMING_TRACKS]:
+            # Spotify fills a short queue up with the same songs again.
+            if preview is None or any(is_same_song(track, preview) for track in known):
+                break
+            following.append(preview)
+            known.append(preview)
+        return following
 
     def may_ask_extras(self) -> bool:
         """No request that the bridge can do without while Spotify wants a pause from any of them."""

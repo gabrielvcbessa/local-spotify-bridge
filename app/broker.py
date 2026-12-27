@@ -51,6 +51,7 @@ def states_are_meaningfully_different(
         "repeat_state",
         "next_track",
         "previous_track",
+        "upcoming",
     )
     for field in comparable_fields:
         if getattr(previous, field) != getattr(current, field):
@@ -509,8 +510,9 @@ class ConnectionBroker:
             self.editions.observe(new_state, track_preview_from_snapshot(new_state))
             self._look_up_edition(new_state.next_track)
             next_track = self.editions.resolve(new_state.next_track)
-            if next_track is not new_state.next_track:
-                new_state = new_state.model_copy(update={"next_track": next_track})
+            upcoming = [self.editions.resolve(track) for track in new_state.upcoming]
+            if next_track is not new_state.next_track or upcoming != new_state.upcoming:
+                new_state = new_state.model_copy(update={"next_track": next_track, "upcoming": upcoming})
             self._history.observe(
                 new_state, forward=self.forward_transition_expected, back=self.back_transition_expected
             )
@@ -545,6 +547,10 @@ class ConnectionBroker:
         following = self.editions.resolve(following)
         if following != state.next_track:
             update["next_track"] = following
+        # Only with what is known already. Each gets its own question when it is the next song.
+        upcoming = [self.editions.resolve(track) for track in state.upcoming]
+        if upcoming != state.upcoming:
+            update["upcoming"] = upcoming
         return state.model_copy(update=update) if update else state
 
     def _load_older_tracks_once(self, state: PlaybackSnapshot | None) -> None:

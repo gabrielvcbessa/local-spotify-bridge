@@ -30,6 +30,8 @@ class PlaybackSnapshot(BaseModel):
     next_track: dict[str, Any] | None = None
     previous_track: dict[str, Any] | None = None
     raw: dict[str, Any] = Field(default_factory=dict)
+    # The songs after `next_track`, in order and in the same form.
+    upcoming: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class StateEnvelope(BaseModel):
