@@ -24,6 +24,7 @@ but follow-up state publications reconcile the UI with Spotify.
   tests can replace each name in the one module that owns it.
 - `app/background.py`: lifespan, pollers, and the periodic announcements.
 - `app/command_flow.py`: MQTT request/command handlers and command confirmation.
+- `app/skips.py`: next and previous: one after the other, one check after the last. Never send a skip twice.
 - `app/knob_state.py`: knob state, status, config, and the refreshes behind them.
 - `app/device_targets.py`: device list, target speaker, and readiness checks.
 - `app/library_payloads.py`, `app/artwork.py`: library payloads and covers.

@@ -111,8 +111,8 @@ async def test_a_new_song_never_comes_with_the_list_of_the_old_one():
     assert sent == [
         ("a", "b", ["c", "d", "e"]),
         ("b", "c", ["d", "e"]),
-        ("c", None, []),
-        ("d", None, []),
+        ("c", "d", ["e"]),  # What was known already still holds.
+        ("d", "e", []),
         ("d", "e", ["f"]),
     ]
 

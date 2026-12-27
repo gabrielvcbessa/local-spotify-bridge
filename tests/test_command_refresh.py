@@ -1,7 +1,7 @@
 import pytest
 
 from fastapi import HTTPException
-from app import artwork, command_flow, device_targets, knob_state, library_payloads, routes_playback, runtime
+from app import artwork, command_flow, device_targets, knob_state, library_payloads, routes_playback, runtime, skips
 from app.store import TargetDevice
 from app.models import PlaybackCommand, PlaybackSnapshot, SeekCommand, TargetDeviceCommand, TransferPlaybackCommand, VolumeCommand
 
@@ -37,7 +37,13 @@ def preserve_transport_focused_command_tests(monkeypatch):
             "observed_device_id": None,
         }
 
+    async def fake_check(client, burst):
+        delays = runtime.settings.command_followup_refresh_delays_for(burst.steps[-1])
+        published = await knob_state.refresh_after_successful_command(client, follow_up_delays=delays) is not False
+        return skips.Check(published, "transport_test_refresh" if published else "state_refresh_failed", published, 0.0)
+
     monkeypatch.setattr(command_flow, "refresh_until_command_converged", fake_refresh_until_command_converged)
+    monkeypatch.setattr(skips, "check", fake_check)
 
 
 class FakeSpotifyClient:

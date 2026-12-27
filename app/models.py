@@ -32,6 +32,8 @@ class PlaybackSnapshot(BaseModel):
     raw: dict[str, Any] = Field(default_factory=dict)
     # The songs after `next_track`, in order and in the same form.
     upcoming: list[dict[str, Any]] = Field(default_factory=list)
+    # False when Spotify could not say what comes next. Then nothing there does not mean that nothing comes.
+    queue_known: bool = Field(default=True, exclude=True)
 
 
 class StateEnvelope(BaseModel):

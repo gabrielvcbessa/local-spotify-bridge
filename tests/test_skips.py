@@ -1,0 +1,240 @@
+"""Quick presses of next and previous, against a Spotify that is slow and late."""
+
+import asyncio
+import json
+
+import httpx
+import pytest
+
+from app import runtime, skips
+from app.broker import StatePoller
+from slow_spotify import Bridge, SlowSpotify
+from test_play_history import song, track
+
+NEXT, PREVIOUS, PLAYER = "/me/player/next", "/me/player/previous", "/me/player"
+DEVICES, QUEUE, VOLUME = "/me/player/devices", "/me/player/queue", "/me/player/volume"
+
+
+@pytest.fixture(autouse=True)
+def short_pauses(monkeypatch):
+    monkeypatch.setattr(skips, "CHECK_PAUSES", tuple(pause / 5 for pause in skips.CHECK_PAUSES))
+
+
+async def bridge(monkeypatch, *, display=True, target=True, **spotify):
+    made = Bridge(monkeypatch, SlowSpotify(**spotify), display=display, target=target)
+    await made.start()
+    return made
+
+
+def commands(made):
+    return [path for path in made.spotify.paths() if path in (NEXT, PREVIOUS, VOLUME)]
+
+
+async def test_three_quick_skips_get_one_check(monkeypatch):
+    made = await bridge(monkeypatch, late=0.15)
+    await made.press("next", "next", "next", gap=0.02)
+
+    paths = made.spotify.paths()
+    assert paths[:3] == [NEXT] * 3
+    assert paths.count(NEXT) == 3
+    assert DEVICES not in paths
+    assert paths.count(QUEUE) == paths.count("/me/tracks/contains") == 1
+    assert [state[1:] for state in made.states()] == [("d", "e")]
+    assert made.broker.state_held is False
+
+
+async def test_each_skip_is_answered_once_when_spotify_took_it(monkeypatch):
+    made = await bridge(monkeypatch, late=0.3)
+    await made.press("next", "next", "next")
+    assert [result["request_id"] for result in made.results()] == ["r1", "r2", "r3"]
+    for result in made.results():
+        assert (result["ok"], result["phase"], result["state_confirmed"]) == (True, "accepted", False)
+        assert result["confirmation_reason"] == "deadline_reached"
+    assert max(at for _, at in made.result_times()) < made.states()[0][0]
+
+
+async def test_an_older_knob_gets_one_final_result_for_each(monkeypatch):
+    made = await bridge(monkeypatch, display=False, late=0.1)
+    await made.press("next", "next")
+    first, last = made.results()
+    assert (first["request_id"], first["ok"], first["phase"]) == ("r1", True, "accepted")
+    assert first["confirmation_reason"] == "another_skip_follows"
+    assert "state_confirmed" not in first  # It would show that as a failure.
+    assert (last["request_id"], last["ok"], last["state_confirmed"]) == ("r2", True, True)
+
+
+async def test_a_skip_during_the_check_goes_on_with_it(monkeypatch):
+    made = await bridge(monkeypatch, late=0.25)
+    await made.press("next", "next", gap=0.12)
+    assert commands(made) == [NEXT, NEXT]
+    assert [state[1:] for state in made.states()] == [("c", "d")]
+
+
+async def test_other_commands_keep_their_place(monkeypatch):
+    made = await bridge(monkeypatch)
+    await made.press("next", ("volume_set", {"volume_percent": 40}), "next", "next")
+    assert commands(made) == [NEXT, VOLUME, NEXT, NEXT]
+    assert made.states()[-1][1:] == ("d", "e")
+    assert made.broker.current_state.device_volume_percent == 40
+
+
+async def test_next_and_previous_keep_their_order(monkeypatch):
+    made = await bridge(monkeypatch, late=0.05)
+    await made.press("next", "next", "previous")
+    assert commands(made) == [NEXT, NEXT, PREVIOUS]
+    assert made.states()[-1][1:] == ("b", "c")
+
+
+async def test_the_same_message_twice_skips_once(monkeypatch):
+    made = await bridge(monkeypatch, display=False)
+    await asyncio.gather(made.send("next", "same"), made.send("next", "same"))
+    assert commands(made) == [NEXT]
+    assert [result["state_confirmed"] for result in made.results()] == [True, True]
+
+
+@pytest.mark.parametrize("answer", ["lost", 502])
+async def test_an_unclear_answer_is_not_sent_again(monkeypatch, answer):
+    made = await bridge(monkeypatch)
+    made.spotify.failures[NEXT] = [answer]
+    await made.press("next")
+    assert commands(made) == [NEXT]
+    assert [result["ok"] for result in made.results()] == [False]
+    # But the knob learns what became of it.
+    assert made.states()[-1][1] == ("b" if answer == "lost" else "a")
+    assert made.broker.state_held is False
+
+
+async def test_an_unclear_answer_does_not_stop_the_others(monkeypatch):
+    made = await bridge(monkeypatch)
+    made.spotify.failures[NEXT] = ["lost"]
+    await made.press("next", "next", "next")
+    assert commands(made) == [NEXT] * 3
+    assert {result["request_id"]: result["ok"] for result in made.results()} == {"r1": False, "r2": True, "r3": True}
+    assert made.states()[-1][1:] == ("d", "e")
+
+
+async def test_a_refused_last_skip_still_shows_those_before(monkeypatch):
+    made = await bridge(monkeypatch)
+    real = made.spotify.act
+
+    def refuse_the_second(path, request):
+        if path == NEXT and made.spotify.paths().count(NEXT) == 2:
+            return httpx.Response(403, json={})
+        return real(path, request)
+
+    made.spotify.act = refuse_the_second
+    await made.press("next", "next")
+    assert {result["request_id"]: result["ok"] for result in made.results()} == {"r1": True, "r2": False}
+    assert made.states()[-1][1:] == ("b", "c")
+    assert made.broker.state_held is False
+
+
+async def test_no_player_is_the_only_answer_after_which_it_is_sent_again(monkeypatch):
+    made = await bridge(monkeypatch)
+    made.spotify.failures[NEXT] = [404]
+    await made.press("next")
+    assert made.spotify.paths()[:3] == [NEXT, DEVICES, NEXT]
+    assert made.spotify.asked[2][2] == {"device_id": "speaker"}
+    assert len(made.spotify.moves) == 2
+
+
+async def test_the_device_is_checked_once_when_the_last_look_is_old(monkeypatch):
+    made = await bridge(monkeypatch)
+    made.broker.last_playback_check_monotonic -= skips.STATE_IS_FRESH_SECONDS + 1
+    await made.press("next", "next", "next")
+    assert made.spotify.paths()[:4] == [DEVICES, NEXT, NEXT, NEXT]
+    assert made.spotify.paths().count(DEVICES) == 1
+
+
+async def test_the_regular_poll_does_not_show_the_songs_between(monkeypatch):
+    made = await bridge(monkeypatch, late=0.2)
+    poller = StatePoller(made.client.current_playback, made.broker, 5)
+
+    async def poll():
+        for _ in range(12):
+            await poller.poll_once()
+            await asyncio.sleep(0.02)
+
+    started_before = asyncio.ensure_future(poller.poll_once())
+    await asyncio.sleep(0)
+    polls = asyncio.ensure_future(poll())
+    await made.press("next", "next")
+    await asyncio.gather(started_before, polls)
+    assert [state[1:] for state in made.states()] == [("c", "d")]
+
+
+async def test_a_queue_of_another_song_does_not_erase_what_comes_next(monkeypatch):
+    """The regular poll, right after a skip from somewhere else."""
+    made = await bridge(monkeypatch, late=0.3)
+    made.spotify.act(NEXT, None)
+    await asyncio.sleep(0.2)
+    await made.broker.publish_if_changed(await made.client.current_playback(), force=True)
+    state = made.broker.current_state
+    assert (state.item_id, state.next_track["id"]) == ("a", "b")
+
+
+async def test_a_song_that_never_comes_is_a_late_failure(monkeypatch):
+    made = await bridge(monkeypatch, late=60, latency=0.01)
+    await made.press("next")
+    early, late = made.results()
+    assert (early["ok"], early["phase"]) == (True, "accepted")
+    assert (late["late"], late["ok"], late["confirmation_reason"]) == (True, False, "track_unchanged")
+    assert made.spotify.paths().count(NEXT) == 1
+    assert made.spotify.paths().count(PLAYER) == len(skips.CHECK_PAUSES)
+    assert made.states()[-1][1:] == ("a", "b")
+
+
+async def test_the_volume_does_not_wait_long_for_a_song_that_does_not_come(monkeypatch):
+    monkeypatch.setattr(skips, "OTHERS_WAIT_SECONDS", 0.1)
+    made = await bridge(monkeypatch, late=60, latency=0.01)
+    await made.press("next", ("volume_set", {"volume_percent": 40}))
+    before_volume = made.spotify.paths()[: made.spotify.paths().index(VOLUME)]
+    assert before_volume.count(PLAYER) < len(skips.CHECK_PAUSES)
+
+
+async def test_previous_can_start_the_same_song_again(monkeypatch):
+    made = await bridge(monkeypatch, display=False)
+    await made.press("previous")
+    (result,) = made.results()
+    assert (result["state_confirmed"], result["confirmation_reason"]) == (True, "track_restarted")
+    assert result["observed_track_id"] == "a"
+
+
+async def test_home_assistant_uses_the_same_way(monkeypatch):
+    made = await bridge(monkeypatch)
+    await asyncio.gather(*(
+        made.broker.execute_command({"type": "next", "request_id": f"ha-{n}"}, result_topic="ha/command_result")
+        for n in range(2)
+    ))
+    assert commands(made) == [NEXT, NEXT]
+    results = [m for _, topic, m in made.mqtt.sent if topic == "command_result"]
+    assert [result["ok"] for result in results] == [True, True]
+    assert json.dumps(results).count("another_skip_follows") == 1
+    assert runtime.broker.current_state.item_id == "c"
+
+
+@pytest.mark.parametrize(
+    "position, age, after, expected",
+    [
+        (30_000, 0, song("a", progress=200), (True, "track_changed")),
+        (30_000, 0, song("b", progress=200), (True, "track_restarted")),
+        # The last read was at 1 s, but by the time of the question the song is at 5 s.
+        (1000, 4, song("b", progress=300), (True, "track_restarted")),
+        (1000, 4, song("b", progress=5100), (False, "track_unchanged")),
+    ],
+)
+def test_a_step_back_is_told_from_a_new_start(position, age, after, expected):
+    burst = skips.Burst(song("b", "c", progress=position), 100.0, ["previous"])
+    assert burst.judge(after, None, 100.0 + age) == expected
+
+
+def test_songs_on_the_way_are_told_from_the_last_one():
+    before = song("a", "b", progress=1000)
+    before.upcoming = [track("c")]
+    two = skips.Burst(before, 100.0, ["next", "next"])
+    assert two.judge(song("b"), "b", 101.0) == (False, "track_on_the_way")
+    assert two.judge(song("c"), None, 101.0) == (True, "track_changed")
+    # Beyond the known list, a song counts when two answers in a row name it.
+    four = skips.Burst(before, 100.0, ["next"] * 4)
+    assert four.judge(song("d"), "c", 101.0) == (False, "track_not_settled")
+    assert four.judge(song("e"), "e", 101.0) == (True, "track_changed")

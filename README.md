@@ -488,6 +488,20 @@ converges, allowing firmware to roll back its optimistic preview. `transfer` als
 retained devices topic. Tune the confirmation checkpoints with
 `COMMAND_FOLLOWUP_REFRESH_DELAYS_SECONDS` and `COMMAND_FOLLOWUP_REFRESH_PROFILES_SECONDS`.
 
+`next` and `previous` by MQTT have their own way, in `app/skips.py`, and the profiles only count for their REST
+calls:
+
+- Skips that wait in line are sent one right after the other, in the order in which they came. One check follows the
+  last. Another command between them, such as the volume, keeps its place, and the skip before it is checked first.
+- The device list is asked at most once for all of them, and not at all when the last look at the player, at most
+  10 seconds old, shows music on the stored speaker. If Spotify then says that there is no player, the skip did not
+  happen; the device list is asked and the skip is sent to the speaker.
+- A skip with a lost answer or a server error is never sent again, because it could skip two songs.
+- The check asks only for the player, at once and then after pauses of 0.3, 0.3, 0.3, 0.5, 0.5, 0.8, 0.8 and 1 second,
+  for at most 10 seconds, or about 2.5 seconds when another command waits. When the right song is there, its saved
+  state and its queue are asked at the same time, and then the state is published. The old song and the songs on the
+  way are not published, and the regular poll waits.
+
 Lightweight retained `control_state` and `state` payloads publish before RGB565 artwork generation.
 Artwork is produced asynchronously and remains keyed by the advertised track/art version, so image
 work cannot delay command confirmation or overwrite a newer track's artwork.
@@ -1171,6 +1185,11 @@ firmware drops it, because that command is no longer open there.
 
 Only a knob that understands this answer gets it: its last `availability` message has the `display`
 field, or the command has `"transfer": true`. Any other knob gets one result, when the command is done.
+For `next` and `previous` this answer is sent as soon as Spotify has accepted the command, not only at the deadline.
+
+A skip that is followed by another skip gets no check of its own. Its one result is `"ok": true`,
+`"phase": "accepted"` and `"confirmation_reason": "another_skip_follows"`, without `state_confirmed`. A knob that has
+the early answer already gets no second one.
 
 A failed command or request carries `error_envelope.code`:
 
