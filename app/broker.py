@@ -52,6 +52,7 @@ def states_are_meaningfully_different(
         "is_playing",
         "item_id",
         "item_uri",
+        "item_saved",
         "title",
         "device_id",
         "device_is_active",
@@ -140,6 +141,8 @@ FIELD_OF_COMMAND = {
 }
 # Spotify can still name the old value for a moment after it has named the new one.
 OLD_ANSWER_SECONDS = 3.0
+# The list of liked songs can be older than the player. Then the check of the like has long decided.
+OLD_HEART_SECONDS = 10.0
 # Somebody who asks for a fresh state waits this long for the end of a running command.
 LOOK_WAITS_SECONDS = 4.0
 # Longer than any check after a skip. Only a fault could leave the state held for that long.
@@ -184,6 +187,8 @@ class ConnectionBroker:
         # The last state whose queue Spotify told, as it came.
         self._line: PlaybackSnapshot | None = None
         self._songs_left_behind: tuple[frozenset[str], float] = (frozenset(), 0.0)
+        # The last like or unlike: the song, the new value, and until when only this one counts.
+        self._heart: tuple[str, bool, float] | None = None
         self._clock = time.monotonic
         self._mqtt_command_generation = 0
         self._latest_volume_generation = 0
@@ -621,6 +626,31 @@ class ConnectionBroker:
         if old != new:
             self._settled[field] = _Settled(old, new, after.device_id, self._clock() + OLD_ANSWER_SECONDS)
 
+    async def set_heart(self, track_id: str, saved: bool, *, hold: bool = True) -> None:
+        """Show at once that this song is liked, or is not. With `hold`, an older answer does not change it back."""
+        self._heart = (track_id, saved, self._clock() + OLD_HEART_SECONDS) if hold else None
+        if self._line is not None and self._line.item_id == track_id:
+            self._line = self._line.model_copy(update={"item_saved": saved})
+        state = self.current_state
+        if state is not None and state.item_id == track_id and state.item_saved is not saved:
+            self.current_state = state.model_copy(update={"item_saved": saved})
+            self._version += 1
+            await self.publish("playback.changed", self.current_state)
+
+    def heart_is_held(self, track_id: str, saved: bool) -> bool:
+        return self._heart is not None and self._heart[:2] == (track_id, saved)
+
+    def _heart_of(self, state: PlaybackSnapshot) -> bool | None:
+        if self._heart is not None and self._heart[0] == state.item_id and self._clock() < self._heart[2]:
+            return self._heart[1]
+        known = self.current_state
+        if state.item_saved is None and known is not None and state.item_id and known.item_id == state.item_id:
+            return known.item_saved  # The question failed. That is no reason to forget the answer.
+        return state.item_saved
+
+    def run_in_background(self, work: Awaitable[None]) -> None:
+        self._spawn(work)
+
     def songs_left_behind(self, songs: Collection[str]) -> None:
         self._songs_left_behind = (frozenset(songs), self._clock() + OLD_ANSWER_SECONDS)
 
@@ -636,6 +666,9 @@ class ConnectionBroker:
             for field, settled in self._settled.items()
             if getattr(state, field) == settled.old and state.device_id == settled.device_id
         }
+        heart = self._heart_of(state)
+        if heart is not state.item_saved:
+            update["item_saved"] = heart
         return state.model_copy(update=update) if update else state
 
     def with_known_line(self, state: PlaybackSnapshot) -> PlaybackSnapshot | None:

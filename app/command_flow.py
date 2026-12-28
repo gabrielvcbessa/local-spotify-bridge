@@ -33,6 +33,8 @@ SEEN_IN_THE_PLAYER = {"play", "pause", "play_pause", "volume_set", "seek", "shuf
 LINE_STAYS = {"play", "pause", "play_pause", "volume_set", "seek"}
 # After the usual looks, for a slow speaker. A look is one small request.
 LAST_LOOKS = (1.4, 2.2)
+# When the list of liked songs is asked whether a like arrived. Twice, because it can be behind.
+LIKE_CHECK_PAUSES = (2.0, 4.0)
 
 
 def expected_playing_for_command(command_type: str, command: dict[str, Any] | None = None, *, currently_playing: bool | None = None) -> bool | None:
@@ -715,10 +717,9 @@ async def handle_mqtt_command(command: dict[str, Any]) -> dict[str, Any]:
             if not isinstance(mode, str):
                 raise ValueError("repeat_set requires string mode.")
             await send(lambda device_id: runtime.spotify.set_repeat(mode, device_id))
-        elif command_type == "save_current_track":
-            await runtime.spotify.save_track(track_id_from_command_or_state(command, runtime.broker.current_state))
-        elif command_type == "unsave_current_track":
-            await runtime.spotify.remove_saved_track(track_id_from_command_or_state(command, runtime.broker.current_state))
+        elif command_type in ("save_current_track", "unsave_current_track"):
+            result = await set_like(track_id_from_command_or_state(command, before_state), command_type == "save_current_track")
+            return await finish_checked_command(command_type, request_id, result, expected_playing)
         elif command_type == "play_library_item":
             await start_source(runtime.spotify, command, play_library_item_body(command), command_type=command_type, before=before_state)
         elif command_type == "play_last":
@@ -759,10 +760,6 @@ async def handle_mqtt_command(command: dict[str, Any]) -> dict[str, Any]:
         if device_refresh_ok is not None:
             result["device_refresh_ok"] = device_refresh_ok
             result["published_devices"] = device_refresh_ok
-        if command_type == "save_current_track":
-            result["track_saved"] = True
-        elif command_type == "unsave_current_track":
-            result["track_saved"] = False
         return await finish_checked_command(command_type, request_id, result, expected_playing)
     except Exception as exc:
         await knob_state.publish_mqtt_status(
@@ -774,6 +771,38 @@ async def handle_mqtt_command(command: dict[str, Any]) -> dict[str, Any]:
             command_metadata={"phase": "failed", "state_confirmed": False},
         )
         raise
+
+
+async def set_like(track_id: str, saved: bool) -> dict[str, Any]:
+    """Done when Spotify took it: it writes the list itself, and no speaker is involved. The check comes later."""
+    started_at = asyncio.get_running_loop().time()
+    if saved:
+        await runtime.spotify.save_track(track_id)
+    else:
+        await runtime.spotify.remove_saved_track(track_id)
+    runtime.broker.mark_mqtt_command_accepted()
+    await runtime.broker.set_heart(track_id, saved)
+    runtime.broker.run_in_background(check_like(runtime.spotify, track_id, saved))
+    seconds = asyncio.get_running_loop().time() - started_at
+    return result_of_check(True, "accepted_by_spotify", True, seconds) | {"track_saved": saved}
+
+
+async def check_like(client: SpotifyClient, track_id: str, saved: bool) -> None:
+    """If the list of liked songs keeps saying the opposite, the knob gets the truth."""
+    answer: bool | None = None
+    for pause in LIKE_CHECK_PAUSES:
+        await asyncio.sleep(pause)
+        if not runtime.broker.heart_is_held(track_id, saved):
+            return  # Another like came after this one.
+        try:
+            answer = await client.track_is_saved(track_id)
+        except Exception as exc:
+            runtime.broker.mark_spotify_error(exc)
+            answer = None
+        if answer is saved:
+            return
+    if answer is not None and runtime.broker.heart_is_held(track_id, saved):
+        await runtime.broker.set_heart(track_id, answer, hold=False)
 
 
 def note_first_song(command: dict[str, Any], before: PlaybackSnapshot | None) -> None:

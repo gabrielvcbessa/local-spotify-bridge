@@ -188,4 +188,4 @@ async def test_like_and_unlike_are_the_same_over_mqtt(start, monkeypatch, comman
     monkeypatch.setattr(broker, "_publish_mqtt_rpc_response", respond)
     await broker._handle_mqtt_message(broker.mqtt_topic("command"), json.dumps({"type": command, "request_id": f"{command}{fields}"} | fields))
     assert calls == [(call, "t9")]
-    assert (results[0]["ok"], results[0]["track_saved"], results[0]["confirmation_reason"]) == (True, saved, "saved_state_matches")
+    assert (results[0]["ok"], results[0]["track_saved"], results[0]["confirmation_reason"]) == (True, saved, "accepted_by_spotify")
