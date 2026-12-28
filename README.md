@@ -818,6 +818,11 @@ It returns one compact render payload with deterministic hashes:
 }
 ```
 
+An episode of a podcast has the same fields as a song: the name of the show is in `artists`, `artist_text` and
+`album`, and the picture is that of the episode or else of the show. It cannot be liked: `saved` is `null`, or left
+out for a song beside the playing one, and `save_current_track` is refused with `not_allowed`. The `uri` tells an
+episode (`spotify:episode:...`) from a song.
+
 `control_state` has `smart_shuffle`, `true` or `false`, next to `shuffle` when Spotify sends it. Spotify does not
 document this field and offers no way to set it. If `shuffle_set` does not change the player, the result says so.
 
@@ -1201,7 +1206,7 @@ MQTT command examples:
 ```
 
 `save_current_track` and `unsave_current_track` take the same fields: `track_uri` or `track_id`, and without both the
-song that plays. Their results have the same form, with `track_saved` `true` or `false`.
+song that plays. Anything but a song of Spotify is refused with `not_allowed`. Their results have the same form, with `track_saved` `true` or `false`.
 
 `select_source` and `play_library_item` can start directly on another speaker with an explicit
 `device_id` and `"transfer": true`:

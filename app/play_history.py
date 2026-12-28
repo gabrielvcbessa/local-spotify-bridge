@@ -250,7 +250,7 @@ def _played_in(state: PlaybackSnapshot, tracks: list[Track]) -> list[Track]:
 
 def is_track(track: Track, state: PlaybackSnapshot) -> bool:
     """Whether this song plays, in this edition or in another one."""
-    playing = {"title": state.title, "artists": state.artists, "duration_ms": state.duration_ms}
+    playing = {"uri": state.item_uri, "title": state.title, "artists": state.artists, "duration_ms": state.duration_ms}
     return _is_same_id(track, state) or same_recording(track, playing)
 
 

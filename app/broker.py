@@ -16,7 +16,7 @@ from fastapi import WebSocket
 
 from .config import Settings
 from .context_starts import ContextStarts, starts_again, with_start
-from .editions import Editions
+from .editions import Editions, is_episode
 from .errors import FAILED, INVALID_PAYLOAD, error_code_for_exception, error_envelope, exception_envelope
 from .hearts import Hearts, neighbours
 from .models import PlaybackSnapshot, StateEnvelope
@@ -875,7 +875,7 @@ class ConnectionBroker:
     def _look_up_edition(self, track: dict[str, Any] | None) -> None:
         """Ask once for each new next song which edition of it will play."""
         track_id = track.get("id") if track else None
-        if self._edition_lookup is None or not track_id or track_id == self._edition_asked:
+        if self._edition_lookup is None or not track_id or track_id == self._edition_asked or is_episode(track):
             return
         if self.editions.knows(track_id) or not self._edition_lookup_allowed():
             return

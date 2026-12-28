@@ -8,7 +8,7 @@ from typing import Any
 from . import artwork, background, device_targets, runtime, scene
 from .config import REQUIRED_SPOTIFY_FEATURE_SCOPES
 from .context_cache import playback_context_parts, schedule_playlist_resolve
-from .hearts import neighbours
+from .hearts import can_have_heart, neighbours
 from .knob import knob_snapshot
 from .knob_mqtt import stable_hash, status_payload
 from .models import PlaybackSnapshot
@@ -99,7 +99,7 @@ async def regular_look(client: SpotifyClient) -> PlaybackSnapshot | None:
         return await client.completed(state, heart=ask_hearts)
     if ask_hearts:
         known.item_saved = await client.ask_hearts(known)
-        known.heart_asked_at = now if known.item_saved is not None else None
+        known.heart_asked_at = now if known.item_saved is not None or not can_have_heart(known) else None
     return known
 
 

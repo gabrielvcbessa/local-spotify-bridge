@@ -9,6 +9,7 @@ import httpx
 from . import background, device_targets, knob_state, library_payloads, runtime, scene, skips
 from .broker import FIELD_OF_COMMAND, SKIP_COMMANDS
 from .clock import clock_payload
+from .editions import is_episode
 from .errors import FAILED, NOT_ALLOWED, SPOTIFY_BUSY, CommandRefused, DeviceNotSafeForControl, StartOutcomeUnclear, blames_device, error_envelope
 from .hearts import MOST_IDS
 from .models import PlaybackSnapshot
@@ -53,16 +54,25 @@ def expected_playing_for_command(command_type: str, command: dict[str, Any] | No
 
 
 def track_id_from_command_or_state(command: dict[str, Any], state: PlaybackSnapshot | None) -> str:
+    episode = CommandRefused("An episode of a podcast cannot be in the liked songs.", NOT_ALLOWED)
+    playing = {"id": state.item_id, "uri": state.item_uri} if state is not None else None
     track_id = command.get("track_id") or command.get("id")
+    track_uri = command.get("track_uri") or command.get("uri")
+    if is_episode({"uri": track_uri}):
+        raise episode
     if isinstance(track_id, str) and track_id:
+        near = [playing, state.next_track, state.previous_track, *state.upcoming] if state is not None else []
+        if any(is_episode(track) and track["id"] == track_id for track in near):
+            raise episode
         return track_id
 
-    track_uri = command.get("track_uri") or command.get("uri")
     if isinstance(track_uri, str) and track_uri.startswith("spotify:track:"):
         parsed_track_id = track_uri.rsplit(":", 1)[-1]
         if parsed_track_id:
             return parsed_track_id
 
+    if is_episode(playing):
+        raise episode
     if state and state.item_id:
         return state.item_id
     if state and state.item_uri and state.item_uri.startswith("spotify:track:"):
