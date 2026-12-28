@@ -128,6 +128,7 @@ class _Settled:
 
 
 SKIP_COMMANDS = ("next", "previous")
+LINE_FIELDS = ("next_track", "upcoming", "queue_known", "queue_left", "queue_codes")
 # What a command changes in the state. Only this can be older than the command in a late answer.
 FIELD_OF_COMMAND = {
     "volume_set": "device_volume_percent",
@@ -180,6 +181,8 @@ class ConnectionBroker:
         self.command_generation = 0
         self._commands_running = 0
         self._settled: dict[str, _Settled] = {}
+        # The last state whose queue Spotify told, as it came.
+        self._line: PlaybackSnapshot | None = None
         self._songs_left_behind: tuple[frozenset[str], float] = (frozenset(), 0.0)
         self._clock = time.monotonic
         self._mqtt_command_generation = 0
@@ -635,11 +638,25 @@ class ConnectionBroker:
         }
         return state.model_copy(update=update) if update else state
 
+    def with_known_line(self, state: PlaybackSnapshot) -> PlaybackSnapshot | None:
+        """The state with the queue and the heart of the last answer, when it is still the same song in the same order."""
+        if self._line is None or self._line_key(state) != self._line_key(self._line):
+            return None
+        line, current = self._line, self.current_state
+        saved = current.item_saved if current is not None and current.item_id == state.item_id else line.item_saved
+        return state.model_copy(update={field: getattr(line, field) for field in LINE_FIELDS} | {"item_saved": saved})
+
+    @staticmethod
+    def _line_key(state: PlaybackSnapshot) -> tuple[Any, ...]:
+        return (state.item_id or state.item_uri, playback_context(state)["uri"], state.shuffle_state, state.repeat_state)
+
     async def publish_if_changed(self, new_state: PlaybackSnapshot | None, *, force: bool = False) -> bool:
         self.mark_spotify_success()
         self.mark_playback_check_succeeded()
         if new_state is not None:
             new_state = self._without_old_values(new_state)
+            if new_state.queue_known:
+                self._line = new_state
         if self._playback_observer is not None:
             try:
                 self._playback_observer(new_state)
@@ -1108,6 +1125,14 @@ class ConnectionBroker:
     @property
     def command_waits(self) -> bool:
         return bool(self._waiting_commands)
+
+    def newer_volume_waits(self) -> bool:
+        """Then nobody needs to know any more what became of the running one."""
+        running = self._running_command
+        return any(
+            command.type == "volume_set" and (running is None or command.request_id != running.request_id)
+            for command in self._waiting_commands
+        )
 
     def skip_waits(self) -> bool:
         """Whether the command after the running one is another skip, and not only the same one sent again."""

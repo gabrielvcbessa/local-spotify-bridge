@@ -1,8 +1,11 @@
 """Device list, target speaker and the readiness checks before a live command."""
 
+import time
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
+import httpx
 from fastapi import HTTPException
 
 from . import knob_state, runtime
@@ -12,6 +15,8 @@ from .store import TargetDevice
 
 
 cached_devices: list[dict[str, Any]] | None = None
+# The regular poll looks every five seconds while music plays and the display is on.
+STATE_IS_FRESH_SECONDS = 10.0
 
 
 class TargetNotReadyForLiveControl(ValueError):
@@ -57,6 +62,48 @@ async def command_device_id(client: SpotifyClient, explicit_device_id: str | Non
 
 def explicit_device_id(value: Any) -> str | None:
     return value if isinstance(value, str) and value else None
+
+
+def is_on_target(*, playing: bool = False, silent: bool = False) -> bool:
+    """The last look at the player is new, and shows the stored speaker in a state that takes commands.
+
+    `playing` asks for music as well. `silent` also takes a speaker at volume zero.
+    """
+    target = runtime.store.get_target_device()
+    state, seen_at = runtime.broker.current_state, runtime.broker.last_playback_check_monotonic
+    return bool(
+        target is not None
+        and target.device_id
+        and state is not None
+        and seen_at is not None
+        and time.monotonic() - seen_at <= STATE_IS_FRESH_SECONDS
+        and (state.is_playing or not playing)
+        and state.device_is_active
+        and state.device_id == target.device_id
+        and state.volume_control_supported
+        and (state.device_volume_percent or silent)
+        and not (state.raw.get("device") or {}).get("is_restricted")
+    )
+
+
+async def send_to_target(
+    client: SpotifyClient, command_type: str, command: dict[str, Any], send: Callable[[str | None], Awaitable[None]]
+) -> None:
+    """One request when the speaker is known. The device list is asked only when it is not, or is gone."""
+    is_volume = command_type == "volume_set"
+    explicit = explicit_device_id(command.get("device_id"))
+    if not explicit and is_on_target(silent=is_volume):
+        try:
+            await send(None)  # Where the session is, also when it has just moved.
+            return
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code != 404:
+                raise
+            # No player any more, so nothing happened. The long way finds the speaker, or says why not.
+    if is_volume:
+        await send(await command_device_id(client, explicit))
+    else:
+        await send(await verified_live_control_device_id(client, explicit, command_type=command_type))
 
 
 async def current_devices(client: SpotifyClient, *, refresh: bool = False) -> list[dict[str, Any]]:

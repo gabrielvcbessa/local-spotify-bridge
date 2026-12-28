@@ -1,0 +1,161 @@
+"""Volume, play and pause: straight to Spotify, one question per look, and still the truth when it goes wrong."""
+
+import asyncio
+import time
+
+import httpx
+import pytest
+
+from app import runtime
+from app.spotify import SpotifyClient
+from slow_spotify import DEVICE, Bridge, SlowSpotify
+
+PLAYER, DEVICES, VOLUME = "/me/player", "/me/player/devices", "/me/player/volume"
+PLAY, PAUSE, QUEUE = "/me/player/play", "/me/player/pause", "/me/player/queue"
+NO_DEVICE = {"error": {"status": 404, "message": "Player command failed: No active device found"}}
+
+
+def volume(percent):
+    return ("volume_set", {"volume_percent": percent})
+
+
+@pytest.fixture
+async def made(monkeypatch):
+    bridge = Bridge(monkeypatch, SlowSpotify())
+    await bridge.start()
+    return bridge
+
+
+@pytest.mark.parametrize(("command", "path"), [(volume(40), VOLUME), ("pause", PAUSE), ("play_pause", PAUSE), ("play", PLAY)])
+async def test_two_requests_when_the_speaker_is_known(made, command, path):
+    await made.press(command)
+    assert made.spotify.paths() == [path, PLAYER]
+    result = made.results()[-1]
+    assert (result["ok"], result["state_confirmed"], result["phase"]) == (True, True, "confirmed")
+
+
+async def test_play_after_a_pause_needs_no_device_list(made):
+    await made.press("pause")
+    made.spotify.asked.clear()
+    await made.press("play_pause")
+    assert made.spotify.paths() == [PLAY, PLAYER]
+    assert made.broker.current_state.is_playing is True
+
+
+async def test_the_next_song_and_the_heart_stay_known(made):
+    before = made.broker.current_state
+    assert before.next_track and before.upcoming
+    await made.press(volume(40))
+    after = made.broker.current_state
+    assert (after.next_track, after.upcoming, after.item_saved) == (before.next_track, before.upcoming, before.item_saved)
+    assert (after.queue_known, after.queue_left) == (before.queue_known, before.queue_left)
+
+
+async def test_the_player_is_asked_until_it_names_the_new_volume(made):
+    made.spotify.older["volume"] = 30
+    asyncio.get_running_loop().call_later(0.4, made.spotify.older.clear)
+    await made.press(volume(40))
+    assert made.results()[-1]["state_confirmed"] is True
+    assert made.shown("volume_percent") == [40]  # Never the old one, which would jump back on the glass.
+    assert set(made.spotify.paths()) == {VOLUME, PLAYER}
+
+
+async def test_what_never_comes_is_said(made):
+    made.spotify.older["volume"] = 30
+    await made.press(volume(40))
+    result = made.results()[-1]
+    assert (result["ok"], result["error_envelope"]["code"]) == (False, "failed")
+    assert made.shown("volume_percent") == [30]
+
+
+@pytest.mark.parametrize("command", [volume(40), "pause"])
+async def test_a_player_that_is_gone_is_looked_for(made, command):
+    path = PAUSE if command == "pause" else VOLUME
+    made.spotify.failures[path] = [404]
+    await made.press(command)
+    assert made.spotify.paths()[:3] == [path, DEVICES, path]
+    assert made.results()[-1]["ok"] is True
+
+
+@pytest.mark.parametrize("command", [volume(40), "pause"])
+async def test_a_speaker_that_is_gone_gets_its_true_error(made, monkeypatch, command):
+    path = PAUSE if command == "pause" else VOLUME
+    real = made.spotify.act
+
+    def gone(asked, request):
+        if asked == path:
+            return httpx.Response(404, json=NO_DEVICE)
+        return httpx.Response(200, json={"devices": []}) if asked == DEVICES else real(asked, request)
+
+    made.spotify.act = gone
+    await made.press(command)
+    result = made.results()[-1]
+    assert (result["ok"], result["error_envelope"]["code"]) == (False, "device_gone")
+
+
+@pytest.mark.parametrize("change", [{"device_id": "other"}, {"device_is_active": False}])
+async def test_the_device_list_is_asked_when_the_music_is_elsewhere(made, change):
+    made.broker.current_state = made.broker.current_state.model_copy(update=change)
+    await made.press("pause")
+    assert made.spotify.paths()[:2] == [DEVICES, PAUSE]
+
+
+async def test_an_old_look_is_no_proof_of_the_speaker(made):
+    made.broker.last_playback_check_monotonic -= 60
+    await made.press(volume(40))
+    assert made.spotify.paths()[:2] == [DEVICES, VOLUME]
+
+
+async def test_a_muted_speaker_can_be_turned_up_at_once(made, monkeypatch):
+    made.broker.current_state = made.broker.current_state.model_copy(update={"device_volume_percent": 0})
+    await made.press(volume(20))
+    assert made.spotify.paths()[0] == VOLUME
+
+
+async def test_a_named_speaker_is_used(made):
+    await made.press(("pause", {"device_id": "speaker"}))
+    assert made.spotify.asked[0][1:] == (PAUSE, {"device_id": DEVICE["id"]})
+
+
+async def test_a_new_song_during_the_command_gets_its_queue(made):
+    made.spotify.moves.append((time.monotonic(), 1))
+    await made.press(volume(40))
+    assert QUEUE in made.spotify.paths()
+    assert (made.broker.current_state.item_id, made.broker.current_state.next_track["id"]) == ("b", "c")
+
+
+async def test_a_newer_volume_ends_the_check_of_the_older_one(made):
+    made.spotify.older["volume"] = 30
+    press = asyncio.ensure_future(made.press(volume(35), volume(45), gap=0.15))
+    await asyncio.sleep(0.3)
+    made.spotify.older.clear()
+    await press
+    first, last = made.results()
+    assert (first["ok"], first["confirmation_reason"]) == (True, "superseded_by_newer_volume")
+    assert (last["ok"], last["confirmation_reason"]) == (True, "volume_matches")
+    assert made.shown("volume_percent") == [45]
+
+
+async def test_shuffle_asks_for_the_new_order(made):
+    real = made.spotify.act
+
+    def act(path, request):
+        if path == "/me/player/shuffle":
+            made.spotify.shuffle = True
+            return httpx.Response(204)
+        return real(path, request)
+
+    made.spotify.act = act
+    await made.press(("shuffle_set", {"enabled": True}))
+    assert made.spotify.paths()[:2] == ["/me/player/shuffle", PLAYER]
+    assert QUEUE in made.spotify.paths()
+    assert made.broker.current_state.shuffle_state is True
+
+
+async def test_connections_outlive_the_gap_between_polls():
+    client = SpotifyClient(runtime.settings)
+    try:
+        pool = client._http._transport._pool
+        assert pool._keepalive_expiry > 2 * runtime.settings.spotify_background_poll_interval_seconds or pool._keepalive_expiry >= 120
+    finally:
+        await client.close()

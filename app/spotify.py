@@ -20,6 +20,10 @@ from .telemetry import telemetry
 
 
 
+# A new connection costs three journeys to Spotify. The default of five seconds is as long as the gap between two polls.
+CONNECTIONS = httpx.Limits(max_connections=100, max_keepalive_connections=10, keepalive_expiry=120.0)
+
+
 class SpotifyNotConfigured(RuntimeError):
     pass
 
@@ -46,7 +50,7 @@ class SpotifyClient:
     ) -> None:
         self._settings = settings
         self._store = store
-        self._http = http or httpx.AsyncClient(timeout=20)
+        self._http = http or httpx.AsyncClient(timeout=20, limits=CONNECTIONS)
         # Gives a song the name with which it was announced; see `Editions.as_announced`.
         self.as_announced: Callable[[PlaybackSnapshot], PlaybackSnapshot] = lambda state: state
         self._access_token: str | None = None

@@ -27,8 +27,6 @@ CHECK_PAUSES = (0.0, 0.3, 0.3, 0.3, 0.5, 0.5, 0.8, 0.8, 1.0)
 CHECK_LIMIT_SECONDS = 10.0
 # Another command, such as the volume, does not wait longer than this for a song that does not come.
 OTHERS_WAIT_SECONDS = 2.5
-# The regular poll looks every five seconds while music plays and the display is on.
-STATE_IS_FRESH_SECONDS = 10.0
 RESTARTED_MS = 1500
 
 T = TypeVar("T")
@@ -152,25 +150,6 @@ def end_burst() -> None:
     runtime.broker.release_state()
 
 
-def plays_on_target() -> bool:
-    """The last look at the player is new, and shows music on the stored speaker, in a state that takes commands."""
-    target = runtime.store.get_target_device()
-    state, seen_at = runtime.broker.current_state, runtime.broker.last_playback_check_monotonic
-    return bool(
-        target is not None
-        and target.device_id
-        and state is not None
-        and seen_at is not None
-        and time.monotonic() - seen_at <= STATE_IS_FRESH_SECONDS
-        and state.is_playing
-        and state.device_is_active
-        and state.device_id == target.device_id
-        and state.volume_control_supported
-        and state.device_volume_percent
-        and not (state.raw.get("device") or {}).get("is_restricted")
-    )
-
-
 async def send(client: SpotifyClient, burst: Burst, command_type: str, command: dict[str, Any]) -> None:
     """One request to Spotify. It is repeated only after the answer that there is no such player."""
 
@@ -191,7 +170,7 @@ async def send(client: SpotifyClient, burst: Burst, command_type: str, command: 
         await skip(explicit)
     elif burst.device_checked:
         await skip(burst.device_id)
-    elif plays_on_target():
+    elif device_targets.is_on_target(playing=True):
         try:
             await skip(None)  # Where the music plays, also when it has just moved.
         except httpx.HTTPStatusError as exc:

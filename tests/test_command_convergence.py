@@ -14,6 +14,8 @@ class SequencedPlaybackClient:
         self.calls += 1
         return self.states[index]
 
+    playback_state = current_playback
+
 
 def test_command_convergence_covers_playback_device_and_control_fields():
     before = PlaybackSnapshot(item_id="track-1", progress_ms=42000, is_playing=True)
