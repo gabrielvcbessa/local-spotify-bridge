@@ -10,6 +10,7 @@ from . import background, device_targets, knob_state, library_payloads, runtime,
 from .broker import FIELD_OF_COMMAND, SKIP_COMMANDS
 from .clock import clock_payload
 from .errors import FAILED, NOT_ALLOWED, SPOTIFY_BUSY, CommandRefused, DeviceNotSafeForControl, StartOutcomeUnclear, blames_device, error_envelope
+from .hearts import MOST_IDS
 from .models import PlaybackSnapshot
 from .mqtt_commands import mqtt_command_policy, play_library_item_body, playback_body_from_mqtt
 from .play_history import playback_context
@@ -33,9 +34,9 @@ SEEN_IN_THE_PLAYER = {"play", "pause", "play_pause", "volume_set", "seek", "shuf
 LINE_STAYS = {"play", "pause", "play_pause", "volume_set", "seek"}
 # After the usual looks, for a slow speaker. A look is one small request.
 LAST_LOOKS = (1.4, 2.2)
-# When the list of liked songs is asked whether a like arrived. Twice, because it can be behind.
-# Spotify accepted the like, yet its list can deny it for well over 15 seconds. Only a late "no" counts.
-LIKE_CHECK_PAUSES = (5.0, 25.0, 60.0)
+# When the list of liked songs is asked whether a like arrived. Spotify accepted it, and the list may be a little
+# behind, so only the last "no" counts.
+LIKE_CHECK_PAUSES = (2.0, 4.0, 9.0)
 
 
 def expected_playing_for_command(command_type: str, command: dict[str, Any] | None = None, *, currently_playing: bool | None = None) -> bool | None:
@@ -800,7 +801,8 @@ async def set_like(track_id: str, saved: bool) -> dict[str, Any]:
     if saved:
         await runtime.spotify.save_track(track_id)
     else:
-        await runtime.spotify.remove_saved_track(track_id)
+        # The song can be in the list under another id of the same recording.
+        await runtime.spotify.remove_saved_track(",".join(runtime.broker.hearts.ids(track_id)[:MOST_IDS]))
     runtime.broker.mark_mqtt_command_accepted()
     await runtime.broker.set_heart(track_id, saved)
     runtime.broker.run_in_background(check_like(runtime.spotify, track_id, saved))
@@ -813,16 +815,17 @@ async def check_like(client: SpotifyClient, track_id: str, saved: bool) -> None:
     answer: bool | None = None
     for pause in LIKE_CHECK_PAUSES:
         await asyncio.sleep(pause)
-        if not runtime.broker.heart_is_held(track_id, saved):
+        if not runtime.broker.hearts.is_held(track_id, saved):
             return  # Another like came after this one.
         try:
-            answer = await client.track_is_saved(track_id)
+            answers = await client.tracks_are_saved(runtime.broker.hearts.ids(track_id)[:MOST_IDS])
+            answer = any(answers.values()) if answers else None
         except Exception as exc:
             runtime.broker.mark_spotify_error(exc)
             answer = None
         if answer is saved:
             return
-    if answer is not None and runtime.broker.heart_is_held(track_id, saved):
+    if answer is not None and runtime.broker.hearts.is_held(track_id, saved):
         await runtime.broker.set_heart(track_id, answer, hold=False)
 
 

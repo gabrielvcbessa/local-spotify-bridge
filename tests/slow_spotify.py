@@ -33,7 +33,8 @@ class SlowSpotify:
         self.restarts = restarts
         # The places in `songs` where the playlist ends. The queue stops there, also when the playlist repeats.
         self.ends, self.repeat, self.shuffle = ends, repeat, False
-        self.volume, self.is_playing, self.saved = 30, True, False
+        self.smart_shuffle = None
+        self.volume, self.is_playing, self.liked = 30, True, set()
         self.started = time.monotonic()
 
     async def answer(self, request):
@@ -73,10 +74,12 @@ class SlowSpotify:
             self.is_playing = path.endswith("play")
             return httpx.Response(204)
         if path == "/me/tracks":
-            self.saved = request.method == "PUT"
+            for song in request.url.params["ids"].split(","):
+                (self.liked.add if request.method == "PUT" else self.liked.discard)(song)
             return httpx.Response(200)
         if path == "/me/tracks/contains":
-            return httpx.Response(200, json=[self.older.get("saved", self.saved)])
+            liked = self.older.get("liked", self.liked)
+            return httpx.Response(200, json=[song in liked for song in request.url.params["ids"].split(",")])
         if path == "/me/player/devices":
             return httpx.Response(200, json={"devices": [DEVICE]})
         if path == "/me/player":
@@ -89,7 +92,7 @@ class SlowSpotify:
                 "is_playing": self.older.get("is_playing", self.is_playing), "progress_ms": min(progress, 170_000), "item": self.playing(place),
                 "device": DEVICE | {"volume_percent": self.older.get("volume", self.volume)}, "shuffle_state": self.shuffle, "repeat_state": self.repeat,
                 "context": {"type": "playlist", "uri": LIST},
-            })
+            } | ({} if self.smart_shuffle is None else {"smart_shuffle": self.smart_shuffle}))
         if path == "/me/player/queue":
             place = self.at(self.late * 0.5)
             end = min((end for end in self.ends if end >= place), default=len(self.songs))
@@ -130,6 +133,7 @@ class Bridge:
         monkeypatch.setattr(device_targets, "cached_devices", [DEVICE])
         monkeypatch.setattr(library_payloads, "playlist_uris", [])
         self.client.as_announced = self.broker.editions.as_announced
+        self.client.hearts = self.broker.hearts
         self.broker.set_edition_lookup(self.client.playable_track, allowed=self.client.may_ask_extras)
         self.broker.set_mqtt_command_handler(command_flow.handle_mqtt_command)
         self.broker.set_mqtt_snapshot_factory(knob_state.mqtt_knob_snapshot)

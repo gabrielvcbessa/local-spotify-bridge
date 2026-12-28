@@ -12,13 +12,14 @@ import httpx
 
 from .config import Settings
 from .context_starts import UPCOMING_TRACKS
-from .editions import recording_code, same_recording
+from .editions import linked_from, recording_code, same_recording
+from .hearts import Hearts
 from .image_fetch import fetch_image
 from .models import CompactLibraryItem, CompactPage, PlaybackSnapshot
 from .play_history import HISTORY_LIMIT, is_same_song, older_tracks, track_preview_from_snapshot
 from .rate_limit import SpotifyRateLimiter
 from .store import RuntimeStore, TargetDevice
-from .telemetry import telemetry
+from .telemetry import running_command, telemetry
 
 
 
@@ -69,6 +70,10 @@ def response_preview(response: httpx.Response | None) -> str | None:
         return f"<{len(response.content)} binary bytes>"
 
 
+# A token this young that is refused is no better the next time. The login itself is the problem.
+NEW_TOKEN_SECONDS = 60.0
+
+
 class SpotifyClient:
     def __init__(
         self,
@@ -81,7 +86,9 @@ class SpotifyClient:
         self._http = http or httpx.AsyncClient(timeout=20, limits=CONNECTIONS)
         # Gives a song the name with which it was announced; see `Editions.as_announced`.
         self.as_announced: Callable[[PlaybackSnapshot], PlaybackSnapshot] = lambda state: state
+        self.hearts = Hearts()
         self._access_token: str | None = None
+        self._token_fetched_at = float("-inf")
         self._token_expires_at = 0.0
         self._rate_limiters: dict[str, SpotifyRateLimiter] = {}
         self._default_rate_limiter = SpotifyRateLimiter(
@@ -120,6 +127,7 @@ class SpotifyClient:
         response.raise_for_status()
         payload = response.json()
         self._access_token = payload["access_token"]
+        self._token_fetched_at = time.monotonic()
         self._token_expires_at = time.time() + int(payload.get("expires_in", 3600))
         return self._access_token
 
@@ -216,6 +224,31 @@ class SpotifyClient:
         json: dict[str, Any] | None = None,
         expected_statuses: set[int] | None = None,
     ) -> Any:
+        try:
+            return await self._request(method, path, params, json, expected_statuses)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code != 401 or not self._drop_token(exc.request.headers.get("Authorization")):
+                raise
+        # Spotify carried nothing out, so with a new token even a skip can safely be sent again.
+        return await self._request(method, path, params, json, expected_statuses)
+
+    def _drop_token(self, refused: str | None) -> bool:
+        """Forget a token that Spotify no longer accepts. False when the one just fetched was refused as well."""
+        if self._access_token is None or refused != f"Bearer {self._access_token}":
+            return True  # Somebody else has already dropped it.
+        if time.monotonic() - self._token_fetched_at < NEW_TOKEN_SECONDS:
+            return False
+        self._access_token = None
+        return True
+
+    async def _request(
+        self,
+        method: str,
+        path: str,
+        params: dict[str, Any] | None,
+        json: dict[str, Any] | None,
+        expected_statuses: set[int] | None,
+    ) -> Any:
         expected = expected_statuses or {200}
         token = await self._token()
         group = self._rate_limit_group(method, path)
@@ -230,6 +263,10 @@ class SpotifyClient:
         started_at = perf_counter()
         response: httpx.Response | None = None
         error: str | None = None
+        cancelled = False
+        command = running_command.get() if method.upper() != "GET" else None
+        if command is not None:
+            command.request_sent()
         try:
             response = await self._http.request(
                 method,
@@ -247,9 +284,14 @@ class SpotifyClient:
                     response.raise_for_status()
                 if method.upper() != "GET":
                     return None
+            if command is not None:
+                command.request_accepted()
             if response.status_code == 204 or not response.content or not response.content.strip():
                 return None
             return response.json()
+        except asyncio.CancelledError:
+            cancelled = True  # A newer command made the question pointless. That is no failure of Spotify.
+            raise
         except Exception as exc:
             error = str(exc)
             raise
@@ -263,6 +305,7 @@ class SpotifyClient:
                 retry_after=response.headers.get("Retry-After") if response is not None else None,
                 error=error,
                 detail=response_preview(response),
+                cancelled=cancelled,
             )
 
     def _rate_limiter_for(self, group: str) -> SpotifyRateLimiter:
@@ -298,17 +341,26 @@ class SpotifyClient:
         state = await self.playback_state()
         return None if state is None else await self.completed(state)
 
-    async def completed(self, state: PlaybackSnapshot) -> PlaybackSnapshot:
-        """Whether the song is saved and what comes next, asked at the same time."""
+    async def completed(self, state: PlaybackSnapshot, *, heart: bool = True) -> PlaybackSnapshot:
+        """Whether the song is saved and what comes next, asked at the same time.
+
+        Without `heart` only what comes next; the state keeps the heart that it has.
+        """
 
         async def nothing() -> None:
             return None
 
         preload = self._settings.spotify_preload_next_enabled
-        state.item_saved, following = await asyncio.gather(
-            self.track_is_saved(state.item_id) if state.item_id else nothing(),
+        asked_at = time.monotonic()
+        saved, following = await asyncio.gather(
+            self.ask_hearts(state) if heart and state.item_id else nothing(),
             self.queue_tracks(state) if preload else nothing(),
         )
+        if heart:
+            state.item_saved = saved
+            state.heart_asked_at = asked_at if saved is not None or not state.item_id else None
+        # A queue that belongs to another song, or an empty answer, is asked again at the next look.
+        state.queue_asked_at = asked_at if not preload or state.queue_fits else None
         state.queue_known = following is not None or not preload
         state.next_track, state.upcoming = (following[0], following[1:]) if following else (None, [])
         return state
@@ -326,6 +378,8 @@ class SpotifyClient:
 
         With `state`, a queue that still belongs to another song counts only as far as it fits.
         """
+        if state is not None:
+            state.queue_fits = False
         try:
             payload = await self.queue()
         except httpx.HTTPStatusError:
@@ -351,6 +405,7 @@ class SpotifyClient:
                 fits = place is not None
                 queue = queue[place + 1 :] if fits else []
         if state is not None:
+            state.queue_fits = fits
             state.queue_left = 0 if fits and not queue else None
             state.queue_codes = {item["id"]: code for item in queue if (code := recording_code(item)) and item.get("id")}
         previews = [compact_track_preview(item) for item in queue]
@@ -441,14 +496,26 @@ class SpotifyClient:
     async def remove_saved_track(self, track_id: str) -> None:
         await self.request("DELETE", "/me/tracks", params={"ids": track_id}, expected_statuses={200, 204})
 
-    async def track_is_saved(self, track_id: str) -> bool | None:
-        try:
-            payload = await self.request("GET", "/me/tracks/contains", params={"ids": track_id})
-        except httpx.HTTPStatusError:
+    async def ask_hearts(self, state: PlaybackSnapshot) -> bool | None:
+        """Whether this song is liked. The same request asks about the songs near it."""
+        songs = self.hearts.worth_asking(state)
+        self.hearts.asked(songs)
+        answers = await self.tracks_are_saved(songs)
+        if not answers or state.item_id not in answers:
             return None
-        if isinstance(payload, list) and payload:
-            return bool(payload[0])
-        return None
+        self.hearts.learn(answers)
+        played = state.raw.get("item") if isinstance(state.raw, dict) else None
+        ids = (played.get("id"), linked_from(played)) if isinstance(played, dict) else ()
+        held = self.hearts.held(state.item_id)
+        return held if held is not None else self.hearts.of(state.item_id) or any(answers.get(song) for song in ids)
+
+    async def tracks_are_saved(self, track_ids: list[str]) -> dict[str, bool]:
+        """Empty when Spotify does not say."""
+        try:
+            payload = await self.request("GET", "/me/tracks/contains", params={"ids": ",".join(track_ids)})
+        except httpx.HTTPStatusError:
+            return {}
+        return {song: bool(saved) for song, saved in zip(track_ids, payload, strict=False)} if isinstance(payload, list) else {}
 
     async def devices(self) -> Any:
         return await self.request("GET", "/me/player/devices")
@@ -670,6 +737,7 @@ def normalize_playback(payload: dict[str, Any]) -> PlaybackSnapshot:
         device_volume_percent=device.get("volume_percent"),
         volume_control_supported=bool(device.get("supports_volume")),
         shuffle_state=payload.get("shuffle_state"),
+        smart_shuffle=payload["smart_shuffle"] if isinstance(payload.get("smart_shuffle"), bool) else None,
         repeat_state=payload.get("repeat_state"),
         raw=payload,
     )

@@ -7,7 +7,7 @@ from collections import OrderedDict, deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
@@ -18,6 +18,7 @@ from .config import Settings
 from .context_starts import ContextStarts, starts_again, with_start
 from .editions import Editions
 from .errors import FAILED, INVALID_PAYLOAD, error_code_for_exception, error_envelope, exception_envelope
+from .hearts import Hearts, neighbours
 from .models import PlaybackSnapshot, StateEnvelope
 from .play_history import (
     TRACK_END_MS,
@@ -28,7 +29,7 @@ from .play_history import (
     playback_track_changed,
     track_preview_from_snapshot,
 )
-from .telemetry import telemetry
+from .telemetry import CommandClock, command_times, note_command_step, running_command, telemetry
 
 try:
     import paho.mqtt.client as mqtt
@@ -59,13 +60,14 @@ def states_are_meaningfully_different(
         "device_volume_percent",
         "volume_control_supported",
         "shuffle_state",
+        "smart_shuffle",
         "repeat_state",
         "next_track",
         "previous_track",
         "upcoming",
     )
-    for field in comparable_fields:
-        if getattr(previous, field) != getattr(current, field):
+    for name in comparable_fields:
+        if getattr(previous, name) != getattr(current, name):
             return True
 
     if previous.progress_ms is None or current.progress_ms is None:
@@ -116,6 +118,7 @@ class _CommandReply:
 class _WaitingCommand:
     type: str | None
     request_id: str | None
+    arrived_at: float = field(default_factory=time.monotonic)
 
 
 @dataclass
@@ -129,7 +132,7 @@ class _Settled:
 
 
 SKIP_COMMANDS = ("next", "previous")
-LINE_FIELDS = ("next_track", "upcoming", "queue_known", "queue_left", "queue_codes")
+LINE_FIELDS = ("next_track", "upcoming", "queue_known", "queue_left", "queue_codes", "queue_fits", "queue_asked_at", "heart_asked_at")
 # What a command changes in the state. Only this can be older than the command in a late answer.
 FIELD_OF_COMMAND = {
     "volume_set": "device_volume_percent",
@@ -141,8 +144,6 @@ FIELD_OF_COMMAND = {
 }
 # Spotify can still name the old value for a moment after it has named the new one.
 OLD_ANSWER_SECONDS = 3.0
-# The list of liked songs can be older than the player. Then the check of the like has long decided.
-OLD_HEART_SECONDS = 100.0
 # Somebody who asks for a fresh state waits this long for the end of a running command.
 LOOK_WAITS_SECONDS = 4.0
 # Longer than any check after a skip. Only a fault could leave the state held for that long.
@@ -187,9 +188,12 @@ class ConnectionBroker:
         # The last state whose queue Spotify told, as it came.
         self._line: PlaybackSnapshot | None = None
         self._songs_left_behind: tuple[frozenset[str], float] = (frozenset(), 0.0)
-        # The last likes and unlikes by song: the new value, and until when only this one counts.
-        self._hearts: dict[str, tuple[bool, float]] = {}
+        self.hearts = Hearts()
+        self.hearts.around = lambda: self.current_state
+        self._hearts_sent: list[bool | None] = []
         self._clock = time.monotonic
+        # The place in the song that was sent last, and when.
+        self._sent_progress: tuple[int | None, float] | None = None
         self._mqtt_command_generation = 0
         self._latest_volume_generation = 0
         self._version = 0
@@ -216,6 +220,9 @@ class ConnectionBroker:
         self._mqtt_request_results_by_request_id: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._mqtt_rpc_history: deque[dict[str, Any]] = deque(maxlen=64)
         self._mqtt_payload_fingerprints: dict[str, str] = {}
+        # The last retained message of each topic, for a server that forgot it or never got it.
+        self._mqtt_retained: dict[str, str | bytes] = {}
+        self._was_connected = False
         self._mqtt_retained_payloads: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._forward_transition_expected_until = 0.0
         self._back_transition_expected_until = 0.0
@@ -225,6 +232,7 @@ class ConnectionBroker:
         self._skip_steps_until = 0.0
         self._history = PlayHistory()
         self.editions = Editions()
+        self.hearts.other_ids = self.editions.other_ids
         self._edition_lookup: Callable[[str], Awaitable[dict[str, Any] | None]] | None = None
         self._edition_lookup_allowed: Callable[[], bool] = lambda: True
         self._edition_asked: str | None = None
@@ -318,6 +326,8 @@ class ConnectionBroker:
         client.loop_start()
         self._mqtt_client = client
         self._mqtt_payload_fingerprints = {}
+        self._mqtt_retained = {}
+        self._was_connected = False
         await self.publish_mqtt_config()
 
     async def stop(self) -> None:
@@ -628,15 +638,20 @@ class ConnectionBroker:
 
     async def set_heart(self, track_id: str, saved: bool, *, hold: bool = True) -> None:
         """Show at once that this song is liked, or is not. With `hold`, an older answer does not change it back."""
-        now = self._clock()
-        self._hearts = {song: held for song, held in self._hearts.items() if now < held[1] and song != track_id}
         if hold:
-            self._hearts[track_id] = (saved, now + OLD_HEART_SECONDS)
-        if self._line is not None and self._line.item_id == track_id:
-            self._line = self._line.model_copy(update={"item_saved": saved})
+            self.hearts.hold(track_id, saved)
+        else:
+            self.hearts.let_go(track_id, saved)
         state = self.current_state
-        if state is not None and state.item_id == track_id and state.item_saved is not saved:
+        if state is None:
+            return
+        if state.item_id == track_id and state.item_saved is not saved:
             await self.amend({"item_saved": saved})
+        elif self._neighbour_hearts(state) != self._hearts_sent:
+            await self.amend({})
+
+    def _neighbour_hearts(self, state: PlaybackSnapshot | None) -> list[bool | None]:
+        return [self.hearts.of(song) for song in neighbours(state)]
 
     async def amend(self, update: dict[str, Any], *, force: bool = False) -> None:
         """Publish the known state with something that is known better, without a look at the player."""
@@ -658,17 +673,33 @@ class ConnectionBroker:
             progress = max(state.progress_ms, min(progress, state.duration_ms))
         return state.model_copy(update={"progress_ms": progress})
 
-    def heart_is_held(self, track_id: str, saved: bool) -> bool:
-        return track_id in self._hearts and self._hearts[track_id][0] is saved
+    def _as_shown(self) -> PlaybackSnapshot | None:
+        """The known state, with the place in the song that somebody who counts on from the last message shows."""
+        state = self.current_state
+        if state is None or self._sent_progress is None:
+            return state
+        progress, since = self._sent_progress
+        if progress is not None and state.is_playing:
+            progress += int((time.monotonic() - since) * 1000)
+        return state.model_copy(update={"progress_ms": progress})
+
+    def line_is_old(self) -> None:
+        """Somebody looks now: the next look asks for the queue and the heart as well."""
+        if self._line is not None:
+            self._line = self._line.model_copy(update={"queue_asked_at": None, "heart_asked_at": None})
+
+    @property
+    def command_is_running(self) -> bool:
+        return self._commands_running > 0
 
     def _heart_of(self, state: PlaybackSnapshot) -> bool | None:
-        held = self._hearts.get(state.item_id or "")
-        if held is not None and self._clock() < held[1]:
-            return held[0]
+        held = self.hearts.held(state.item_id)
+        if held is not None:
+            return held
         known = self.current_state
         if state.item_saved is None and known is not None and state.item_id and known.item_id == state.item_id:
             return known.item_saved  # The question failed. That is no reason to forget the answer.
-        return state.item_saved
+        return self.hearts.of(state.item_id) if state.item_saved is None else state.item_saved
 
     def run_in_background(self, work: Awaitable[None]) -> None:
         self._spawn(work)
@@ -698,12 +729,13 @@ class ConnectionBroker:
         if self._line is None or self._line_key(state) != self._line_key(self._line):
             return None
         line, current = self._line, self.current_state
-        saved = current.item_saved if current is not None and current.item_id == state.item_id else line.item_saved
+        same = current is not None and current.item_id == state.item_id
+        saved = current.item_saved if same else self.hearts.of(state.item_id)
         return state.model_copy(update={field: getattr(line, field) for field in LINE_FIELDS} | {"item_saved": saved})
 
     @staticmethod
     def _line_key(state: PlaybackSnapshot) -> tuple[Any, ...]:
-        return (state.item_id or state.item_uri, playback_context(state)["uri"], state.shuffle_state, state.repeat_state)
+        return (state.item_id or state.item_uri, playback_context(state)["uri"], state.shuffle_state, state.smart_shuffle, state.repeat_state)
 
     async def publish_if_changed(self, new_state: PlaybackSnapshot | None, *, force: bool = False) -> bool:
         self.mark_spotify_success()
@@ -739,13 +771,15 @@ class ConnectionBroker:
             )
             new_state = self._with_adjacent_tracks(new_state)
         changed = states_are_meaningfully_different(
-            self.current_state,
+            self._as_shown(),
             new_state,
             progress_drift_ms=self._settings.state_change_progress_drift_ms,
-        )
+        ) or self._neighbour_hearts(new_state) != self._hearts_sent
         if not changed and not force and not first_observation:
             if self.current_state is not None and new_state is not None:
                 self.current_state.queue_left = new_state.queue_left
+                self.current_state.progress_ms = new_state.progress_ms
+                self.current_state_at_monotonic = time.monotonic()
             return False
 
         self._state_initialized = True
@@ -933,6 +967,8 @@ class ConnectionBroker:
         self.playback_check_ok = False
 
     async def publish(self, event: str, state: PlaybackSnapshot | None, *, force_mqtt: bool = False) -> None:
+        self._hearts_sent = self._neighbour_hearts(state)
+        self._sent_progress = (state.progress_ms if state is not None else None, time.monotonic())
         envelope = StateEnvelope(event=event, state=state, version=self._version)
         payload = envelope.model_dump(mode="json")
         text = json.dumps(payload)
@@ -1019,8 +1055,21 @@ class ConnectionBroker:
             self._mqtt_loop.call_soon_threadsafe(self._schedule_connect_hooks)
 
     def _schedule_connect_hooks(self) -> None:
+        if self._was_connected:
+            self._spawn(self.send_retained_again())
+        self._was_connected = True
         for hook in self._mqtt_connect_hooks:
             self._spawn(hook())
+
+    async def send_retained_again(self) -> None:
+        """After a reconnect. The server may have restarted without what it had, or missed a message meanwhile."""
+        if self._mqtt_client is None:
+            return
+        for topic, payload in list(self._mqtt_retained.items()):
+            self._mqtt_client.publish(topic, payload, qos=self._settings.mqtt_qos, retain=True)
+        if self._state_initialized:
+            # Once more, with the place in the song where it is by now.
+            await self.publish("playback.refreshed", self.as_of_now(), force_mqtt=True)
 
     def _spawn(self, coroutine: Awaitable[None]) -> None:
         task = asyncio.ensure_future(coroutine)
@@ -1093,11 +1142,12 @@ class ConnectionBroker:
             self._latest_volume_generation = generation
 
         reply = _CommandReply()
+        clock = CommandClock(summary.get("type"), received_at)
         early_answer = self._understands_early_answer(payload)
 
         async def run() -> None:
             _command_reply.set(reply)
-            async with self._command_turn(summary.get("type"), summary.get("request_id")):
+            async with self._command_turn(summary.get("type"), summary.get("request_id"), clock):
                 handler = self._mqtt_command_handler
                 if is_volume_command and generation != self._latest_volume_generation:
                     handler = superseded_volume_handler
@@ -1117,6 +1167,7 @@ class ConnectionBroker:
             # The knob is about to give up. The command goes on. The retained state shows its success, and a
             # late result its failure.
             reply.sent = True
+            clock.note("answered")
             await self._publish_unconfirmed_result(payload, reply, received_at)
         await work
 
@@ -1157,10 +1208,13 @@ class ConnectionBroker:
         reply = _command_reply.get()
         if reply is not None and reply.tell_accepted is not None and not reply.sent:
             reply.sent = True
+            note_command_step("answered")
             await reply.tell_accepted()
 
     @asynccontextmanager
-    async def _command_turn(self, command_type: str | None, request_id: str | None) -> AsyncIterator[None]:
+    async def _command_turn(
+        self, command_type: str | None, request_id: str | None, clock: CommandClock | None = None
+    ) -> AsyncIterator[None]:
         """One command at a time, in the order in which they came."""
         command = _WaitingCommand(command_type, request_id)
         self._waiting_commands.append(command)
@@ -1170,11 +1224,17 @@ class ConnectionBroker:
         finally:
             self._waiting_commands.remove(command)
         self._running_command = command
+        clock = clock or CommandClock(command_type, command.arrived_at)
+        clock.note("turn")
+        clock_token = running_command.set(clock)
         try:
             with self.command_runs():
                 yield
         finally:
             self._running_command = None
+            running_command.reset(clock_token)
+            if clock.steps.keys() & {"sent", "answered"}:
+                command_times.add(clock)
             self._mqtt_command_lock.release()
 
     @property
@@ -1276,6 +1336,8 @@ class ConnectionBroker:
                 response.update(result)
             else:
                 response["result"] = result
+            if label == "command" and response.get("state_confirmed") is True:
+                note_command_step("confirmed")
             if response.get("ok") is False and not isinstance(response.get("error_envelope"), dict):
                 response["error_envelope"] = error_envelope(
                     FAILED,
@@ -1316,6 +1378,8 @@ class ConnectionBroker:
             if not failed or not response.get("request_id"):
                 return
             response = response | {"late": True}
+        elif not response.get("idempotent_replay"):
+            note_command_step("answered")
         await self._publish_mqtt_rpc_response(result_topic, response)
 
     async def _publish_mqtt_rpc_response(self, result_topic: str, response: dict[str, Any]) -> None:
@@ -1372,6 +1436,7 @@ class ConnectionBroker:
         text = json.dumps(payload)
         payload_bytes = len(text.encode())
         if retain:
+            self._mqtt_retained[topic] = text
             fingerprint = mqtt_payload_fingerprint(payload)
             if not force and self._mqtt_payload_fingerprints.get(topic) == fingerprint:
                 self._remember_retained_payload(
@@ -1420,6 +1485,7 @@ class ConnectionBroker:
             return False
 
         if retain:
+            self._mqtt_retained[topic] = payload
             fingerprint = f"bytes:{hashlib.sha256(payload).hexdigest()}"
             detail = f"<{len(payload)} binary bytes sha256={hashlib.sha256(payload).hexdigest()}>"
             if self._mqtt_payload_fingerprints.get(topic) == fingerprint:

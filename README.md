@@ -70,6 +70,8 @@ BRIDGE_API_KEY=...   # for example the output of: openssl rand -hex 32
   whoever finishes a login replaces the stored Spotify account.
 - Stays open: `/health`, the read-only state, library and device endpoints, artwork, the knob firmware
   package, and `/v1/ws` (which only sends). The knob keeps working without a key.
+- Open endpoints that ask Spotify share a limit for requests without the key: 20 at once, then one every two
+  seconds. Above it, states and devices come from memory, and the others answer `429` with `Retry-After`.
 - Send it as `X-API-Key: <key>` or `Authorization: Bearer <key>`. A key in a URL is never accepted.
 - `/debug` and `/v1/auth/login` show a form for the key in the browser, and then continue. It sets an HttpOnly, SameSite=Strict cookie for 12 hours
   that does not contain the key. Changing the key ends all sessions.
@@ -251,7 +253,11 @@ MQTT_ENABLED=true docker compose --profile mqtt up --build
 
 The container has a health check: `docker ps` shows `healthy` when `/health/live` answers. It turns
 unhealthy when the playback poller stopped or the MQTT server has been unreachable for five minutes.
-A Spotify outage does not count. Docker itself does not restart an unhealthy container. Logs are
+A Spotify outage does not count. Docker itself does not restart an unhealthy container, so the bridge
+ends its own process and `restart: unless-stopped` starts it again (`RESTART_WHEN_UNHEALTHY=true` in the
+compose file, off elsewhere): when the event loop is stuck or the playback poller stopped for two minutes,
+or when an MQTT connection that worked is gone for 15 minutes. The last happens once, not again and again
+while the MQTT server is away. It needs no access to Docker. Logs are
 limited to three files of 10 MB per service.
 
 ### Upgrade From An Image That Ran As Root
@@ -293,9 +299,9 @@ Artwork cache settings:
 
 ```dotenv
 ART_CACHE_MAX_AGE_SECONDS=604800
-ART_CACHE_MAX_BYTES=1073741824
+ART_CACHE_MAX_BYTES=209715200
 ART_MEMORY_CACHE_MAX_AGE_SECONDS=86400
-ART_MEMORY_CACHE_MAX_BYTES=1073741824
+ART_MEMORY_CACHE_MAX_BYTES=33554432
 ```
 
 The disk cache stores final display-ready RGB565 files for up to 7 days by default and prunes
@@ -353,6 +359,10 @@ from a dropped MQTT transport.
 debugging a button press that reached the bridge but took time to settle through Spotify Connect.
 Command results include whether a command was ignored, the reason, whether it was playback-affecting,
 and whether a state refresh/publish was forced.
+`/health.command_times` has the median and the 95th percentile of the last 200 commands of each type, in ms since the
+command arrived: `turn` (the commands before it were done), `sent` (the request left for Spotify), `answered` (first
+answer to the knob) and `confirmed` (the player showed the change). `spotify` is the time that Spotify took to accept
+it. Commands over REST are not timed.
 
 Useful tuning settings:
 
@@ -365,7 +375,7 @@ SPOTIFY_QUIET_POLL_MAX_INTERVAL_SECONDS=60
 SPOTIFY_DISPLAY_OFF_POLL_INTERVAL_SECONDS=15
 SPOTIFY_QUIET_DEVICES_POLL_MAX_INTERVAL_SECONDS=300
 ACTIVE_CONSUMER_TTL_SECONDS=120
-DEBUG_TELEMETRY_MAX_EVENTS=50000
+DEBUG_TELEMETRY_MAX_EVENTS=20000
 DEBUG_TELEMETRY_RETENTION_SECONDS=604800
 SPOTIFY_RATE_LIMIT_WINDOW_SECONDS=30
 SPOTIFY_RATE_LIMIT_SOFT_REQUESTS_PER_WINDOW=20
@@ -419,13 +429,14 @@ events are paginated and filtered by the selected period.
 The dashboard records two log streams:
 
 - `spotify_api_request`: actual Spotify Web API calls by method and endpoint, including status,
-  latency, errors, `Retry-After`, rate-limit wait time, and a capped response preview.
+  latency (mean, median, 95th percentile), errors, requests cancelled by the bridge itself, `Retry-After`, rate-limit wait time, and a capped response preview.
 - `mqtt_posting`: MQTT publish attempts by topic, including retained duplicate skips, payload size,
   QoS, retain flag, and a capped payload preview.
 
 Telemetry is in-memory and private to the bridge process. `DEBUG_TELEMETRY_MAX_EVENTS` caps the ring
 buffer size and `DEBUG_TELEMETRY_RETENTION_SECONDS` controls how long events stay available. The
-defaults keep up to 50,000 events for 7 days.
+defaults keep up to 20,000 events (about 12 MB) for at most 7 days. Song and playlist ids are left out of the row
+names, so all songs share a row.
 
 ## REST API
 
@@ -497,8 +508,10 @@ the player alone, and only the last answer is published. A newer volume ends the
 result then has `"confirmation_reason": "superseded_by_newer_volume"`.
 
 Like and unlike are done when Spotify has accepted them: `state`, then a result with `"state_confirmed": true`,
-`"confirmation_reason": "accepted_by_spotify"` and `track_saved`. The bridge asks two and six seconds later
-whether it arrived, and takes the heart back in `state` if not. Until then an older answer does not change it.
+`"confirmation_reason": "accepted_by_spotify"` and `track_saved`. The bridge asks after 5, 30 and
+90 seconds whether it arrived, because Spotify's list can deny an accepted like for a while, and takes the heart back
+in `state` if the last answer still says so. Until then no other answer changes it. An unlike takes every known id of
+the recording out of the list.
 
 `next` and `previous` by MQTT have their own way, in `app/skips.py`, and the profiles only count for their REST
 calls:
@@ -542,6 +555,9 @@ GET /v1/knob/art/test-pattern.rgb565?size=240&format=rotary-lvgl
 GET /v1/art/proxy.jpg?url={spotify_image_url}&size=180
 GET /v1/art/{spotify_image_id}.rgb565?size=180&swap=lvgl&variant=player-bg
 ```
+
+The RGB565 covers are made on request. After a request the bridge also makes those of the next songs ahead, until
+nobody has asked for one for a day.
 
 The JPEG endpoints return resized square JPEGs. The RGB565 endpoints return display-ready square
 raw RGB565 bytes after center crop, resize, player-background tuning, and a baked uniform dark
@@ -802,6 +818,9 @@ It returns one compact render payload with deterministic hashes:
 }
 ```
 
+`control_state` has `smart_shuffle`, `true` or `false`, next to `shuffle` when Spotify sends it. Spotify does not
+document this field and offers no way to set it. If `shuffle_set` does not change the player, the result says so.
+
 Firmware behavior:
 
 - `payload_hash` changes when anything render-relevant changes.
@@ -825,6 +844,8 @@ Firmware behavior:
 - `previous_track` is the song before this one, to show on the way back. Spotify does not tell it, so the bridge
   remembers the last 20 songs of the same playlist or album; see [Going Back](#going-back). It is advisory, never
   the current song, and `null` when the bridge knows none.
+- `next_track`, `previous_track` and each entry of `upcoming` have `"saved": true` or `false`, whether the song is liked.
+  The key is missing when the bridge does not know. All of them come from one request.
 - `upcoming`, the last field, lists 0 to 3 songs that come after `next_track`, in order and with the same fields except
   `art`, so that the knob can show each song of several quick steps. An empty or missing list means that they are not known.
   - They come from the queue request that finds `next_track`; the bridge sends no other for them. The list ends before
@@ -1004,7 +1025,8 @@ that played last before it, then all others in the order of `sort_order`. Those 
 | `earlier` | before yesterday |
 
 The other items have no such field. The bridge sees all playback of the account, also from a phone, and keeps the
-last playlists in `recent-playlists.json` next to `DATA_PATH`. Playlists outside of the library are not in the list.
+last playlists in `recent-playlists.json` next to `DATA_PATH`. `learned.json` there keeps which editions of songs play,
+how playlists begin and what they are called. It can be deleted at any time. Playlists outside of the library are not in the list.
 `library_page` with `kind: "playlists"` keeps the old order.
 
 **The order can change while a list is open on the knob.** Take a copy of the list with its `uri`s when it opens, and
@@ -1259,6 +1281,10 @@ skip redraws when content has not changed.
 `library_playlists` applies `offset` and `limit` after the bridge has fetched and globally sorted the
 playlist index, preserving stable order between windows. Omitting `limit` retains the legacy full
 index response for older clients; advertised clients should honor `library_playlists_window_limit`.
+`library_playlists` and `library_root` are answered from memory after the first time. When the list is older
+than 30 seconds (the totals: 5 minutes), the bridge reads it again after the answer and sends it only if it
+changed. Firmware that reports its display but not `holds_lists` still gets a newly read list first.
+
 
 REST mirrors for debugging:
 

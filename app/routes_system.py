@@ -1,5 +1,6 @@
 """Health and debug endpoints."""
 
+import asyncio
 import time
 from typing import Any
 
@@ -9,7 +10,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from . import background, debug_page, device_targets, knob_state, runtime
 from .mqtt_contract import mqtt_protocol_payload
 from .security import SESSION_COOKIE, is_authorized, login, login_page, require_api_key
-from .telemetry import DEFAULT_PERIODS_SECONDS, telemetry
+from .telemetry import DEFAULT_PERIODS_SECONDS, command_times, telemetry
 
 
 router = APIRouter()
@@ -83,6 +84,7 @@ async def health() -> dict[str, Any]:
         "mqtt_availability": runtime.broker.last_mqtt_availability if runtime.settings.mqtt_enabled else None,
         "mqtt_availability_at": runtime.broker.last_mqtt_availability_at if runtime.settings.mqtt_enabled else None,
         "mqtt_commands": runtime.broker.mqtt_command_status() if runtime.settings.mqtt_enabled else None,
+        "command_times": command_times.summary(),
         "mqtt_retained": runtime.broker.retained_payload_status() if runtime.settings.mqtt_enabled else None,
     }
 
@@ -102,7 +104,7 @@ async def liveness() -> JSONResponse:
 
 @router.get("/v1/debug/requests", dependencies=[Depends(require_api_key)])
 async def debug_requests(limit: int = Query(default=100, ge=0, le=1000)) -> dict[str, Any]:
-    return telemetry.snapshot(periods_seconds=DEFAULT_PERIODS_SECONDS, recent_limit=limit)
+    return await asyncio.to_thread(telemetry.snapshot, recent_limit=limit)
 
 
 @router.get("/v1/debug/events", dependencies=[Depends(require_api_key)])
@@ -113,7 +115,8 @@ async def debug_events(
     limit: int = Query(default=50, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
 ) -> dict[str, Any]:
-    return telemetry.events(
+    return await asyncio.to_thread(
+        telemetry.events,
         period_label=period,
         kind=kind,
         request_type=request_type,
@@ -127,7 +130,7 @@ async def debug_events(
 async def debug_status(limit: int = Query(default=50, ge=0, le=500)) -> dict[str, Any]:
     return {
         "health": await health(),
-        "requests": telemetry.snapshot(periods_seconds=DEFAULT_PERIODS_SECONDS, recent_limit=limit),
+        "requests": await asyncio.to_thread(telemetry.snapshot, recent_limit=limit),
     }
 
 

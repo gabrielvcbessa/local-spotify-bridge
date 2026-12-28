@@ -223,4 +223,9 @@ def status_payload(
     if command_pulse is not None:
         payload["last_command"] = command_pulse
     hash_payload = {key: value for key, value in payload.items() if key != "last_poll_at"}
+    if target_readiness is not None:
+        # The time of building the message is no news.
+        hash_payload["target_readiness"] = {
+            key: value for key, value in target_readiness.items() if key not in ("checked_at", "last_update_at")
+        }
     return envelope(version=version, payload=payload, hash_payload=hash_payload)

@@ -8,6 +8,7 @@ The bridge learns it in three ways: from `linked_from` when Spotify sends it, fr
 announced song, and from one question for each new next song. An unknown song stays as it is.
 """
 
+import time
 import unicodedata
 from collections import OrderedDict
 from typing import Any
@@ -16,6 +17,8 @@ from .models import CompactPage, PlaybackSnapshot
 
 
 LIMIT = 500
+# Spotify can offer another edition one day.
+KEEP_SECONDS = 30 * 24 * 3600.0
 SAME_LENGTH_MS = 3_000
 # These belong to the place where the song was played, not to the edition.
 _NOT_EDITION = ("context_type", "context_uri")
@@ -30,6 +33,7 @@ class Editions:
         self._plays: OrderedDict[str, Track] = OrderedDict()
         # Id that plays -> the song in the queue under whose name it is shown.
         self._shown_as: OrderedDict[str, Track] = OrderedDict()
+        self._learned_at: dict[str, float] = {}
         self._codes: dict[str, str] = {}
         self._playing: str | None = None
         # The next song and those after it.
@@ -41,13 +45,39 @@ class Editions:
     def knows(self, track_id: str) -> bool:
         return track_id in self._plays
 
+    def other_ids(self, track_id: str) -> list[str]:
+        """The ids that stand for the same recording: what plays for this one, and for what this one plays."""
+        plays = (self._plays.get(track_id) or {}).get("id")
+        asked = [song for song, track in self._plays.items() if track["id"] in (track_id, plays)]
+        shown = [song for song, track in self._shown_as.items() if track.get("id") == track_id]
+        return [song for song in (plays, *asked, *shown) if song and song != track_id]
+
     def learn(self, track_id: str | None, plays: Track) -> None:
         if not track_id or not plays.get("id"):
             return
         self._plays[track_id] = {key: value for key, value in plays.items() if key not in _NOT_EDITION}
         self._plays.move_to_end(track_id)
+        self._learned_at[track_id] = time.time()
         while len(self._plays) > self._limit:
-            self._plays.popitem(last=False)
+            self._learned_at.pop(self._plays.popitem(last=False)[0], None)
+
+    def remember(self, now: float) -> dict[str, Any]:
+        entries = {
+            song: {"plays": track, "at": int(self._learned_at.get(song, now))} for song, track in self._plays.items()
+        }
+        for song, track in self._shown_as.items():
+            entries.setdefault(song, {"at": int(now)})["shown_as"] = track
+        return entries
+
+    def restore(self, entries: dict[str, Any], now: float) -> None:
+        for song, entry in list(entries.items())[-self._limit :]:
+            if not isinstance(entry.get("at"), int | float) or not 0 <= now - entry["at"] < KEEP_SECONDS:
+                continue
+            for name, known in (("plays", self._plays), ("shown_as", self._shown_as)):
+                track = entry.get(name)
+                if isinstance(track, dict) and isinstance(track.get("id"), str) and song not in known:
+                    known[song] = track
+                    self._learned_at[song] = entry["at"]
 
     def observe(self, state: PlaybackSnapshot, playing: Track | None) -> None:
         """Take a state as Spotify sent it, and the song in it in the form of `next_track`."""

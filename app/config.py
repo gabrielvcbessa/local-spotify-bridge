@@ -36,8 +36,8 @@ class Settings(BaseSettings):
     bridge_profile_name: str = Field(default="Local bridge", alias="BRIDGE_PROFILE_NAME")
     bridge_profile_registry_json: str = Field(default="", alias="BRIDGE_PROFILE_REGISTRY_JSON")
     art_cache_max_age_seconds: int = Field(default=604800, alias="ART_CACHE_MAX_AGE_SECONDS")
-    art_cache_max_bytes: int = Field(default=1073741824, alias="ART_CACHE_MAX_BYTES")
-    art_memory_cache_max_bytes: int = Field(default=1073741824, alias="ART_MEMORY_CACHE_MAX_BYTES")
+    art_cache_max_bytes: int = Field(default=209715200, alias="ART_CACHE_MAX_BYTES")
+    art_memory_cache_max_bytes: int = Field(default=33554432, alias="ART_MEMORY_CACHE_MAX_BYTES")
     art_memory_cache_max_age_seconds: int = Field(default=86400, alias="ART_MEMORY_CACHE_MAX_AGE_SECONDS")
 
     host: str = Field(default="0.0.0.0", alias="HOST")
@@ -106,7 +106,9 @@ class Settings(BaseSettings):
         alias="COMMAND_FOLLOWUP_REFRESH_PROFILES_SECONDS",
     )
     state_change_progress_drift_ms: int = Field(default=5000, alias="STATE_CHANGE_PROGRESS_DRIFT_MS")
-    debug_telemetry_max_events: int = Field(default=50000, alias="DEBUG_TELEMETRY_MAX_EVENTS")
+    # Only where something starts the process again after it ended, as Docker does.
+    restart_when_unhealthy: bool = Field(default=False, alias="RESTART_WHEN_UNHEALTHY")
+    debug_telemetry_max_events: int = Field(default=20000, alias="DEBUG_TELEMETRY_MAX_EVENTS")
     debug_telemetry_retention_seconds: int = Field(default=604800, alias="DEBUG_TELEMETRY_RETENTION_SECONDS")
 
     mqtt_enabled: bool = Field(default=False, alias="MQTT_ENABLED")

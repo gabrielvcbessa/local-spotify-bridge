@@ -14,7 +14,7 @@ def test_compact_playlists_keeps_knob_fields_only():
                     "uri": "spotify:playlist:playlist-1",
                     "name": "Favorites",
                     "images": [{"url": "https://example.test/playlist.jpg"}],
-                    "owner": {"display_name": "Gabriel"},
+                    "owner": {"display_name": "Alex"},
                     "tracks": {"total": 12},
                 }
             ],
@@ -22,7 +22,7 @@ def test_compact_playlists_keeps_knob_fields_only():
     )
 
     assert page.items[0].title == "Favorites"
-    assert page.items[0].subtitle == "Gabriel"
+    assert page.items[0].subtitle == "Alex"
     assert page.items[0].track_count == 12
     assert page.items[0].image_url == "https://example.test/playlist.jpg"
 

@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
@@ -13,6 +14,7 @@ from .broker import PeriodicPoller, StatePoller
 from .freshness import FreshnessPublisher
 from .home_assistant import HomeAssistantDiscovery
 from .security import warn_if_open
+from .watchdog import Watchdog
 
 
 logger = logging.getLogger(__name__)
@@ -65,8 +67,20 @@ def consumer_idle_explanation(consumer_status: dict[str, Any]) -> dict[str, Any]
     }
 
 
+def after_poll() -> None:
+    freshness.tick()
+    if runtime.broker.playback_check_ok and not runtime.broker.command_is_running:
+        # The state is sent only when it changed, and then the status with it.
+        runtime.broker.run_in_background(knob_state.publish_status_if_changed())
+
+
+def display_woke() -> None:
+    runtime.broker.line_is_old()
+    poller.request_immediate_check()
+
+
 poller = StatePoller(
-    runtime.spotify.current_playback,
+    lambda: knob_state.regular_look(runtime.spotify),
     runtime.broker,
     runtime.settings.poll_interval_seconds,
     interval_strategy=lambda interval: runtime.spotify.next_poll_interval(interval, group="playback"),
@@ -76,7 +90,7 @@ poller = StatePoller(
     display_strategy=runtime.broker.viewer_display_state,
     quiet_max_interval_seconds=runtime.settings.spotify_quiet_poll_max_interval_seconds,
     display_off_interval_seconds=runtime.settings.spotify_display_off_poll_interval_seconds,
-    on_poll_settled=lambda: freshness.tick(),
+    on_poll_settled=lambda: after_poll(),
 )
 devices_poller = PeriodicPoller(
     lambda: knob_state.refresh_devices_and_publish(runtime.spotify),
@@ -96,7 +110,7 @@ library_poller = PeriodicPoller(
     idle_interval_seconds=runtime.settings.spotify_idle_poll_interval_seconds,
     active_strategy=runtime.has_active_consumers,
 )
-runtime.broker.set_display_active_handler(poller.request_immediate_check)
+runtime.broker.set_display_active_handler(display_woke)
 freshness = FreshnessPublisher(
     runtime.broker,
     next_check_seconds=poller.next_check_in_seconds,
@@ -111,6 +125,29 @@ home_assistant = HomeAssistantDiscovery(
 )
 
 
+# A new connection from a new process can help once. When the server is really away, ending does not bring it back.
+MQTT_LOST_SECONDS = 15 * 60.0
+
+
+def problem_that_a_restart_solves() -> str | None:
+    if runtime.spotify.spotify_configured and not poller.alive:
+        return "playback_poller_stopped"
+    broker = runtime.broker
+    lost_at = broker.last_mqtt_disconnect_monotonic
+    if (
+        runtime.settings.mqtt_enabled
+        and not broker.mqtt_connected
+        and broker.last_mqtt_connect_at is not None  # Otherwise a server that is away would restart the bridge for ever.
+        and lost_at is not None
+        and time.monotonic() - lost_at > MQTT_LOST_SECONDS
+    ):
+        return "mqtt_disconnected"
+    return None
+
+
+watchdog = Watchdog(problem_that_a_restart_solves)
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     runtime.broker.set_mqtt_snapshot_factory(knob_state.mqtt_knob_snapshot)
@@ -122,21 +159,27 @@ async def lifespan(_: FastAPI):
     runtime.broker.set_older_tracks_loader(runtime.spotify.older_tracks)
     runtime.broker.set_edition_lookup(runtime.spotify.playable_track, allowed=runtime.spotify.may_ask_extras)
     runtime.spotify.as_announced = runtime.broker.editions.as_announced
+    runtime.spotify.hearts = runtime.broker.hearts
     runtime.broker.context_starts.version_of = library_payloads.playlist_version
     runtime.broker.set_playback_observer(runtime.recent_playlists.observe)
     runtime.cover_pictures.set_ready_handler(scene.pictures_changed)
     home_assistant.register()
     warn_if_open(runtime.settings)
+    runtime.learned.start()
     await runtime.broker.start()
     announcements = asyncio.create_task(run_announcements()) if runtime.settings.mqtt_enabled else None
     if runtime.spotify.spotify_configured:
         poller.start()
         devices_poller.start()
         library_poller.start()
+    if runtime.settings.restart_when_unhealthy:
+        watchdog.start()
     yield
+    watchdog.stop()
     if announcements is not None:
         announcements.cancel()
     await library_poller.stop()
+    await runtime.learned.stop()
     await devices_poller.stop()
     await poller.stop()
     await runtime.cover_pictures.stop()

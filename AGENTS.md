@@ -50,6 +50,8 @@ but follow-up state publications reconcile the UI with Spotify.
 - `app/home_assistant.py`: MQTT discovery, bridge health, and buttons.
 - `app/speaker_suggestion.py`: matches a room or speaker hint to a device.
 - `app/firmware_updates.py`: checks and serves the signed knob firmware package.
+- `app/open_reads.py`: a limit for reads without a key that make the bridge ask Spotify. Use it for new ones.
+- `app/watchdog.py`: ends a bridge that no longer works, so that Docker starts it again.
 - `app/healthcheck.py`, `docker/entrypoint.py`: container health and user change.
 - `app/image_fetch.py`: the only place that loads images from outside.
 - `app/art.py`: image proxy, resize/cache, and display-ready RGB565 conversion.
@@ -67,6 +69,8 @@ but follow-up state publications reconcile the UI with Spotify.
 - `app/recent_playlists.py`: the playlists that played last, and the last room, in a file.
 - `app/clean_titles.py`: takes the words about the edition out of a title.
 - `app/tidy_names.py`: song, artist and playlist names in capitals, written calmly for the knob.
+- `app/learned.py`: keeps editions, playlist beginnings and names in a small file over a restart. Never needed, only helpful.
+- `app/hearts.py`: which songs are liked. One request for the song and its neighbours; a like of the knob wins over the answers.
 - `app/editions.py`: which edition of a song plays instead of the one in the queue or a list.
 - `app/display_names.py`: short speaker names for the knob. Match by the real name.
 - `app/profiles.py`: advertised bridge profile registry.

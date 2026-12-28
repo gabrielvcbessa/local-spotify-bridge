@@ -294,7 +294,7 @@ async def test_resolve_target_device_id_ignores_stale_stored_id():
                 200,
                 json={
                     "devices": [
-                        {"id": "active-device", "name": "Gabriel's MacBook Air", "is_active": True},
+                        {"id": "active-device", "name": "Alex's MacBook Air", "is_active": True},
                     ]
                 },
             )
@@ -329,7 +329,7 @@ async def test_resolve_target_device_id_matches_target_name_when_id_is_stale():
                 200,
                 json={
                     "devices": [
-                        {"id": "active-device", "name": "Gabriel's MacBook Air", "is_active": True},
+                        {"id": "active-device", "name": "Alex's MacBook Air", "is_active": True},
                     ]
                 },
             )
@@ -348,7 +348,7 @@ async def test_resolve_target_device_id_matches_target_name_when_id_is_stale():
         )
 
         resolved = await client.resolve_target_device_id(
-            target=TargetDevice(device_id="stale-device", device_name="Gabriel's MacBook Air")
+            target=TargetDevice(device_id="stale-device", device_name="Alex's MacBook Air")
         )
 
     assert resolved == "active-device"

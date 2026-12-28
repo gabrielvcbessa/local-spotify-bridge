@@ -257,7 +257,7 @@ def test_an_hour_of_silence_costs_far_fewer_requests():
 
 
 def test_main_wires_the_display_into_both_pollers():
-    assert runtime.broker._display_active_handler == background.poller.request_immediate_check
+    assert runtime.broker._display_active_handler == background.display_woke
     for poller, maximum in ((background.poller, 60), (background.devices_poller, 300)):
         assert poller._display_strategy == runtime.broker.viewer_display_state
         assert poller._quiet_max_interval_seconds == maximum

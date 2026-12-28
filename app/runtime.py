@@ -20,6 +20,7 @@ from .config import get_settings
 from .context_cache import PlaylistNameCache
 from .cover_pictures import CoverPictures
 from .firmware_updates import FirmwareStore
+from .learned import Learned
 from .mqtt_contract import mqtt_backend_capabilities
 from .profiles import bridge_profile_registry
 from .speaker_suggestion import SpeakerSuggestion
@@ -49,6 +50,7 @@ playlist_name_cache = PlaylistNameCache()
 cover_pictures = CoverPictures(settings, lambda url: spotify.fetch_image(url))
 speaker_suggestion = SpeakerSuggestion(settings)
 recent_playlists = RecentPlaylists(settings)
+learned = Learned(settings.data_path, broker.editions, broker.context_starts, playlist_name_cache)
 firmware_store = FirmwareStore(settings)
 STARTED_AT = time.monotonic()
 

@@ -3,6 +3,7 @@ import hashlib
 import json
 from io import BytesIO
 from pathlib import Path
+from threading import Lock
 import time
 
 from PIL import Image, ImageEnhance, ImageFilter
@@ -51,6 +52,7 @@ class ArtCache:
         self._memory_max_age_seconds = settings.art_memory_cache_max_age_seconds
         self._memory: dict[str, tuple[float, bytes]] = {}
         self._memory_bytes = 0
+        self._lock = Lock()  # Covers are made in threads.
 
     def path_for(self, image_id: str, options: ArtOptions) -> Path:
         name = (
@@ -71,6 +73,10 @@ class ArtCache:
         return str(self.path_for(image_id, options).name)
 
     def get(self, image_id: str, options: ArtOptions) -> bytes | None:
+        with self._lock:
+            return self._get(image_id, options)
+
+    def _get(self, image_id: str, options: ArtOptions) -> bytes | None:
         key = self.memory_key(image_id, options)
         cached_memory = self._memory_get(key)
         if cached_memory is not None:
@@ -88,6 +94,10 @@ class ArtCache:
         return payload
 
     def set(self, image_id: str, options: ArtOptions, payload: bytes) -> None:
+        with self._lock:
+            self._set(image_id, options, payload)
+
+    def _set(self, image_id: str, options: ArtOptions, payload: bytes) -> None:
         self._memory_set(self.memory_key(image_id, options), payload)
         path = self.path_for(image_id, options)
         path.parent.mkdir(parents=True, exist_ok=True)

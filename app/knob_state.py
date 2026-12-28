@@ -1,14 +1,16 @@
 """State, status and config payloads for the knob, and the refreshes that publish them."""
 
 import asyncio
+import time
 from datetime import UTC, datetime
 from typing import Any
 
 from . import artwork, background, device_targets, runtime, scene
 from .config import REQUIRED_SPOTIFY_FEATURE_SCOPES
 from .context_cache import playback_context_parts, schedule_playlist_resolve
+from .hearts import neighbours
 from .knob import knob_snapshot
-from .knob_mqtt import status_payload
+from .knob_mqtt import stable_hash, status_payload
 from .models import PlaybackSnapshot
 from .mqtt_commands import mqtt_command_policy
 from .mqtt_contract import mqtt_control_state_payload, mqtt_knob_config_payload
@@ -67,6 +69,38 @@ def direct_spotify_status(client: SpotifyClient | None = None) -> dict[str, Any]
         "setup_path": "/v1/auth/login",
         "disconnect_path": "/v1/auth/token",
     }
+
+
+# How old the answers about the queue and the heart may be while the same song plays. A new song, list or order, and
+# a display that wakes up, are always followed by a question. A song that somebody adds to the queue shows after this.
+QUEUE_FRESH_SECONDS = 15.0
+HEART_FRESH_SECONDS = 30.0
+
+
+def is_due(asked_at: float | None, fresh_seconds: float, now: float) -> bool:
+    return asked_at is None or now - asked_at >= fresh_seconds
+
+
+async def regular_look(client: SpotifyClient) -> PlaybackSnapshot | None:
+    """The player each time, and the rest only when it can have changed."""
+    state = await client.playback_state()
+    if state is None:
+        return None
+    known = runtime.broker.with_known_line(state)
+    now = time.monotonic()
+    if known is None:
+        return await client.completed(state)
+    # A song that just came near has never been asked about, and the next skips may lead to it.
+    ask_hearts = is_due(known.heart_asked_at, HEART_FRESH_SECONDS, now) or any(
+        runtime.broker.hearts.is_new(song) for song in neighbours(runtime.broker.current_state)
+    )
+    if is_due(known.queue_asked_at, QUEUE_FRESH_SECONDS, now):
+        state.item_saved, state.heart_asked_at = known.item_saved, known.heart_asked_at
+        return await client.completed(state, heart=ask_hearts)
+    if ask_hearts:
+        known.item_saved = await client.ask_hearts(known)
+        known.heart_asked_at = now if known.item_saved is not None else None
+    return known
 
 
 async def refresh_and_publish(
@@ -153,6 +187,7 @@ async def mqtt_knob_snapshot(version: int, state, force_publish: bool = False) -
         spotify_configured=runtime.spotify.spotify_configured,
         art_options=art_options,
         context_name=context_name,
+        saved_of=runtime.broker.hearts.of,
     )
     artwork.annotate_mqtt_art(snapshot, state, art_options)
     await runtime.broker.publish_mqtt_retained(
@@ -160,7 +195,8 @@ async def mqtt_knob_snapshot(version: int, state, force_publish: bool = False) -
         mqtt_control_state(version, state, context_name=context_name),
         force=force_publish,
     )
-    await publish_mqtt_status(force_publish=force_publish)
+    if not runtime.broker.command_is_running:  # The command sends its own.
+        await (publish_mqtt_status(force_publish=True) if force_publish else publish_status_if_changed())
     artwork.schedule_mqtt_art_publish(runtime.spotify, state, art_options)
     return snapshot
 
@@ -268,6 +304,25 @@ def mqtt_status_payload(
     )
 
 
+# What the last `status` said, apart from its command.
+_status_sent: str | None = None
+
+
+def _without_command(payload: dict[str, Any]) -> str:
+    left_out = ("version", "updated_at_ms", "hash", "last_poll_at", "last_command")
+    basis = {key: value for key, value in payload.items() if key not in left_out}
+    readiness = basis.get("target_readiness")
+    if isinstance(readiness, dict):
+        basis["target_readiness"] = {k: v for k, v in readiness.items() if k not in ("checked_at", "last_update_at")}
+    return stable_hash(basis)
+
+
+async def publish_status_if_changed() -> None:
+    """Between commands. The word about the last command stays in the retained message until there is other news."""
+    if _without_command(mqtt_status_payload()) != _status_sent:
+        await publish_mqtt_status()
+
+
 async def publish_mqtt_status(
     command_type: str | None = None,
     command_request_id: str | None = None,
@@ -277,18 +332,17 @@ async def publish_mqtt_status(
     command_metadata: dict[str, Any] | None = None,
     force_publish: bool = False,
 ) -> None:
-    await runtime.broker.publish_mqtt_retained(
-        "status",
-        mqtt_status_payload(
-            command_type=command_type,
-            command_request_id=command_request_id,
-            command_pending=command_pending,
-            command_ok=command_ok,
-            command_error=command_error,
-            command_metadata=command_metadata,
-        ),
-        force=force_publish,
+    global _status_sent
+    payload = mqtt_status_payload(
+        command_type=command_type,
+        command_request_id=command_request_id,
+        command_pending=command_pending,
+        command_ok=command_ok,
+        command_error=command_error,
+        command_metadata=command_metadata,
     )
+    _status_sent = _without_command(payload)
+    await runtime.broker.publish_mqtt_retained("status", payload, force=force_publish)
 
 
 async def refresh_devices_and_publish(client: SpotifyClient) -> dict[str, Any]:

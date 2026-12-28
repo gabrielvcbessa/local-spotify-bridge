@@ -1,5 +1,6 @@
 """Artwork endpoints."""
 
+import asyncio
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -51,6 +52,7 @@ async def current_art_rgb565(
         blur=blur,
         circle=circle,
     )
+    artwork.note_rgb565_asked()
     payload = await artwork.cached_rgb565_art(client, image_id, runtime.broker.current_state.album_art_url, options)
     return artwork.rgb565_response(payload, options, image_id)
 
@@ -87,6 +89,7 @@ async def knob_current_art_rgb565(
         blur=blur,
         circle=circle,
     )
+    artwork.note_rgb565_asked()
     payload = await artwork.cached_rgb565_art(client, image_id, runtime.broker.current_state.album_art_url, options)
     return artwork.rgb565_response(payload, options, image_id)
 
@@ -98,7 +101,7 @@ async def knob_test_pattern_rgb565(
 ):
     _ = format
     options = ArtOptions(size=size, swap="lvgl", variant="test-pattern", theme="none", darken=0.0, saturation=1.0, contrast=1.0)
-    payload = color_bar_test_pattern_rgb565(size, swap="lvgl")
+    payload = await asyncio.to_thread(color_bar_test_pattern_rgb565, size, swap="lvgl")
     return artwork.rgb565_response(payload, options, "test-pattern")
 
 
@@ -137,5 +140,6 @@ async def spotify_art_rgb565(
         blur=blur,
         circle=circle,
     )
+    artwork.note_rgb565_asked()
     image_bytes = await artwork.cached_rgb565_art(client, spotify_image_id, url, options)
     return artwork.rgb565_response(image_bytes, options, spotify_image_id)

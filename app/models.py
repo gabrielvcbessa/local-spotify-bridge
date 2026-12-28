@@ -26,6 +26,8 @@ class PlaybackSnapshot(BaseModel):
     device_volume_percent: int | None = None
     volume_control_supported: bool = False
     shuffle_state: bool | None = None
+    # Spotify sends it, but does not document it. None when it is missing.
+    smart_shuffle: bool | None = None
     repeat_state: str | None = None
     next_track: dict[str, Any] | None = None
     previous_track: dict[str, Any] | None = None
@@ -38,6 +40,11 @@ class PlaybackSnapshot(BaseModel):
     queue_left: int | None = Field(default=None, exclude=True)
     # The recording codes (ISRC) of the songs in the queue, by track id.
     queue_codes: dict[str, str] = Field(default_factory=dict, exclude=True)
+    # Whether the last answer about the queue belongs to this song.
+    queue_fits: bool = Field(default=False, exclude=True)
+    # When Spotify was asked for the queue and for the heart, on the monotonic clock. None asks again at the next look.
+    queue_asked_at: float | None = Field(default=None, exclude=True)
+    heart_asked_at: float | None = Field(default=None, exclude=True)
 
 
 class StateEnvelope(BaseModel):

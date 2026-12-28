@@ -76,6 +76,22 @@ class ContextStarts:
         while len(self._starts) > LIMIT:
             self._starts.popitem(last=False)
 
+    def remember(self, now: float) -> dict[str, Any]:
+        age = self._clock()
+        return {
+            uri: {"tracks": start.tracks, "sure": start.sure, "version": start.version, "at": int(now - (age - start.at))}
+            for uri, start in self._starts.items()
+        }
+
+    def restore(self, entries: dict[str, Any], now: float) -> None:
+        for uri, entry in list(entries.items())[-LIMIT:]:
+            tracks, sure, version = entry["tracks"], entry["sure"], entry.get("version")
+            whole = isinstance(tracks, list) and all(isinstance(track, dict) and track.get("id") for track in tracks)
+            if not whole or not isinstance(sure, int) or not 1 <= sure <= len(tracks) <= SONGS:
+                continue
+            if uri not in self._starts and 0 <= now - entry["at"] < KEEP_SECONDS:
+                self._starts[uri] = _Start(tracks, sure, version, self._clock() - (now - entry["at"]))
+
     def _valid(self, uri: str) -> _Start | None:
         known = self._starts.get(uri)
         if known is None:
