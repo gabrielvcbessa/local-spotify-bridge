@@ -10,6 +10,7 @@ from .art import ArtOptions, bytes_hash
 from .broker import ConnectionBroker
 from .knob import knob_snapshot
 from .models import PlaybackCommand, SeekCommand, TargetDeviceCommand, TransferPlaybackCommand, VolumeCommand
+from .open_reads import limited, may_ask_spotify
 from .security import require_api_key
 from .spotify import SpotifyClient, SpotifyNotConfigured
 from .store import RuntimeStore, TargetDevice
@@ -25,6 +26,7 @@ async def get_state(
     client: Annotated[SpotifyClient, Depends(runtime.spotify_client)] = runtime.spotify,
     state_broker: Annotated[ConnectionBroker, Depends(runtime.bridge_broker)] = runtime.broker,
 ) -> dict[str, Any]:
+    refresh = refresh and await may_ask_spotify(request)
     if refresh:
         try:
             await state_broker.look(client.current_playback, wait=True)
@@ -38,6 +40,7 @@ async def get_state(
 
 @router.get("/v1/target")
 async def get_target(
+    may_ask: Annotated[bool, Depends(may_ask_spotify)],
     client: Annotated[SpotifyClient, Depends(runtime.spotify_client)] = runtime.spotify,
     state_store: Annotated[RuntimeStore, Depends(runtime.runtime_store)] = runtime.store,
 ) -> dict[str, Any]:
@@ -46,7 +49,7 @@ async def get_target(
     readiness = None
     if target and client.spotify_configured:
         try:
-            readiness = await device_targets.target_device_readiness(client, target, refresh=True)
+            readiness = await device_targets.target_device_readiness(client, target, refresh=may_ask)
             resolved_device_id = device_targets.explicit_device_id(readiness.get("resolved_device_id"))
         except Exception as exc:
             runtime.broker.mark_spotify_error(exc)
@@ -57,7 +60,7 @@ async def get_target(
     }
 
 
-@router.get("/v1/target/verify")
+@router.get("/v1/target/verify", dependencies=[Depends(limited)])
 async def verify_target_for_live_control(
     client: Annotated[SpotifyClient, Depends(runtime.spotify_client)] = runtime.spotify,
     state_store: Annotated[RuntimeStore, Depends(runtime.runtime_store)] = runtime.store,
@@ -106,6 +109,7 @@ async def get_knob_snapshot(
 ) -> dict[str, Any]:
     if art_format == "rotary-lvgl":
         swap = "lvgl"
+    refresh = refresh and await may_ask_spotify(request)
     if refresh:
         try:
             await state_broker.look(client.current_playback, wait=True)

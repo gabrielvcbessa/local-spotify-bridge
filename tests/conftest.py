@@ -3,7 +3,7 @@ import os
 
 import pytest
 
-from app import library_payloads, runtime
+from app import library_payloads, open_reads, runtime
 from app.config import Settings
 from app.recent_playlists import RecentPlaylists
 
@@ -28,6 +28,11 @@ def pytest_asyncio_loop_factories(config, item):
 def no_song_pictures(monkeypatch):
     """Songs in the tests have invented covers, and preparing them would go to the network."""
     monkeypatch.setattr(runtime.settings, "cover_pictures_enabled", False)
+
+
+@pytest.fixture(autouse=True)
+def nobody_read_before(monkeypatch):
+    monkeypatch.setattr(open_reads, "open_reads", open_reads.OpenReads())
 
 
 @pytest.fixture(autouse=True)

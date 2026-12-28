@@ -40,6 +40,7 @@ class ReadPlaylists:
     totals: tuple[int | None, int | None] | None = None
     totals_at: float = 0.0
     renewing: set[str] = field(default_factory=set)
+    renewal_failed_at: dict[str, float] = field(default_factory=dict)
 
 
 # The order of all playlists, as last sent. It gives the playing one its number in the list.
@@ -65,9 +66,14 @@ async def refresh_library_and_publish(client: SpotifyClient) -> None:
     await runtime.broker.publish_mqtt_retained("library/page", page_payload)
 
 
+# After a failure. Otherwise every question in the meantime would ask Spotify again.
+RENEW_AGAIN_SECONDS = 15.0
+
+
 def renew(what: str, work: Callable[[], Awaitable[None]]) -> None:
     """In the background, and only once at a time. The answer from memory has gone out already."""
-    if what in read_playlists.renewing:
+    failed_at = read_playlists.renewal_failed_at.get(what)
+    if what in read_playlists.renewing or (failed_at and time.monotonic() - failed_at < RENEW_AGAIN_SECONDS):
         return
     renewing = read_playlists.renewing
     renewing.add(what)
@@ -76,6 +82,7 @@ def renew(what: str, work: Callable[[], Awaitable[None]]) -> None:
         try:
             await work()
         except Exception as exc:
+            read_playlists.renewal_failed_at[what] = time.monotonic()
             runtime.broker.mark_spotify_error(exc)
         finally:
             renewing.discard(what)

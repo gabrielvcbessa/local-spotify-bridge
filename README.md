@@ -70,6 +70,8 @@ BRIDGE_API_KEY=...   # for example the output of: openssl rand -hex 32
   whoever finishes a login replaces the stored Spotify account.
 - Stays open: `/health`, the read-only state, library and device endpoints, artwork, the knob firmware
   package, and `/v1/ws` (which only sends). The knob keeps working without a key.
+- Open endpoints that ask Spotify share a limit for requests without the key: 20 at once, then one every two
+  seconds. Above it, states and devices come from memory, and the others answer `429` with `Retry-After`.
 - Send it as `X-API-Key: <key>` or `Authorization: Bearer <key>`. A key in a URL is never accepted.
 - `/debug` and `/v1/auth/login` show a form for the key in the browser, and then continue. It sets an HttpOnly, SameSite=Strict cookie for 12 hours
   that does not contain the key. Changing the key ends all sessions.
