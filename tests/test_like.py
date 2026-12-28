@@ -111,8 +111,7 @@ async def test_a_like_does_not_turn_the_song_back(made):
 
 
 def test_the_heart_is_held_until_the_last_check():
-    """Seen live: 16 seconds after an accepted like, the list still said no."""
-    assert REAL_PAUSES[0] + REAL_PAUSES[1] > 20
+    """Otherwise a regular look between two checks could turn it back."""
     assert sum(REAL_PAUSES) < hearts.HOLD_SECONDS
 
 

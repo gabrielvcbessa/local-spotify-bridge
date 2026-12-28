@@ -1,7 +1,7 @@
 """Which songs are liked: the one that plays, and those before and after it, so that a skip shows the heart at once.
 
 One request to Spotify covers all of them. A like or unlike of the knob counts more than an answer, because
-Spotify's list of liked songs can deny an accepted like for well over 15 seconds.
+Spotify's list of liked songs may be a little behind.
 
 One recording can have several ids (see `app/editions.py`). It is liked when any of them is.
 """
@@ -19,7 +19,7 @@ LIMIT = 500
 # How many ids Spotify takes in one request.
 MOST_IDS = 50
 # Longer than the last check of a like in `app/command_flow.py`.
-HOLD_SECONDS = 100.0
+HOLD_SECONDS = 20.0
 # An answer about a song that was not near the playing one for this long is no answer any more.
 KEEP_SECONDS = 600.0
 
