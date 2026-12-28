@@ -19,6 +19,7 @@ from .context_starts import ContextStarts, starts_again, with_start
 from .editions import Editions, is_episode
 from .errors import FAILED, INVALID_PAYLOAD, error_code_for_exception, error_envelope, exception_envelope
 from .hearts import Hearts, neighbours
+from .late_volume import LateVolume
 from .models import PlaybackSnapshot, StateEnvelope
 from .play_history import (
     TRACK_END_MS,
@@ -185,6 +186,7 @@ class ConnectionBroker:
         self.command_generation = 0
         self._commands_running = 0
         self._settled: dict[str, _Settled] = {}
+        self.volume = LateVolume(clock=lambda: self._clock())
         # The last state whose queue Spotify told, as it came.
         self._line: PlaybackSnapshot | None = None
         self._songs_left_behind: tuple[frozenset[str], float] = (frozenset(), 0.0)
@@ -625,12 +627,13 @@ class ConnectionBroker:
 
     def forget_settled(self) -> None:
         self._settled.clear()
+        self.volume.end()
         self._songs_left_behind = (frozenset(), 0.0)
 
     def command_settled(self, command_type: str, before: PlaybackSnapshot | None, after: PlaybackSnapshot | None) -> None:
-        """The player has named the new value. For a moment the old one is only an old answer."""
+        """The player has named the new value. For a moment the old one is only an old answer. `volume` has its own way."""
         field = FIELD_OF_COMMAND.get(command_type)
-        if field is None or before is None or after is None or before.device_id != after.device_id:
+        if field is None or command_type == "volume_set" or before is None or after is None or before.device_id != after.device_id:
             return
         old, new = getattr(before, field), getattr(after, field)
         if old != new:
@@ -719,6 +722,9 @@ class ConnectionBroker:
             for field, settled in self._settled.items()
             if getattr(state, field) == settled.old and state.device_id == settled.device_id
         }
+        volume = self.volume.shown(state)
+        if volume != state.device_volume_percent:
+            update["device_volume_percent"] = volume
         heart = self._heart_of(state)
         if heart is not state.item_saved:
             update["item_saved"] = heart

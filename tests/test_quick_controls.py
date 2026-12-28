@@ -61,11 +61,11 @@ async def test_the_player_is_asked_until_it_names_the_new_volume(made):
 
 
 async def test_what_never_comes_is_said(made):
-    made.spotify.older["volume"] = 30
-    await made.press(volume(40))
+    made.spotify.older["is_playing"] = True
+    await made.press("pause")
     result = made.results()[-1]
     assert (result["ok"], result["error_envelope"]["code"]) == (False, "failed")
-    assert made.shown("volume_percent") == [30]
+    assert made.shown("playing") == [True]
 
 
 @pytest.mark.parametrize("command", [volume(40), "pause"])
