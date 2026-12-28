@@ -60,6 +60,7 @@ def states_are_meaningfully_different(
         "device_volume_percent",
         "volume_control_supported",
         "shuffle_state",
+        "smart_shuffle",
         "repeat_state",
         "next_track",
         "previous_track",
@@ -733,7 +734,7 @@ class ConnectionBroker:
 
     @staticmethod
     def _line_key(state: PlaybackSnapshot) -> tuple[Any, ...]:
-        return (state.item_id or state.item_uri, playback_context(state)["uri"], state.shuffle_state, state.repeat_state)
+        return (state.item_id or state.item_uri, playback_context(state)["uri"], state.shuffle_state, state.smart_shuffle, state.repeat_state)
 
     async def publish_if_changed(self, new_state: PlaybackSnapshot | None, *, force: bool = False) -> bool:
         self.mark_spotify_success()

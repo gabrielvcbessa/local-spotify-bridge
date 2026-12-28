@@ -694,6 +694,7 @@ def normalize_playback(payload: dict[str, Any]) -> PlaybackSnapshot:
         device_volume_percent=device.get("volume_percent"),
         volume_control_supported=bool(device.get("supports_volume")),
         shuffle_state=payload.get("shuffle_state"),
+        smart_shuffle=payload["smart_shuffle"] if isinstance(payload.get("smart_shuffle"), bool) else None,
         repeat_state=payload.get("repeat_state"),
         raw=payload,
     )

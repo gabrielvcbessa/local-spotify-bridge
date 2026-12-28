@@ -804,6 +804,9 @@ It returns one compact render payload with deterministic hashes:
 }
 ```
 
+`control_state` has `smart_shuffle`, `true` or `false`, next to `shuffle` when Spotify sends it. Spotify does not
+document this field and offers no way to set it. If `shuffle_set` does not change the player, the result says so.
+
 Firmware behavior:
 
 - `payload_hash` changes when anything render-relevant changes.

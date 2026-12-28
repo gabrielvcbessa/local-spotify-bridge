@@ -26,6 +26,8 @@ class PlaybackSnapshot(BaseModel):
     device_volume_percent: int | None = None
     volume_control_supported: bool = False
     shuffle_state: bool | None = None
+    # Spotify sends it, but does not document it. None when it is missing.
+    smart_shuffle: bool | None = None
     repeat_state: str | None = None
     next_track: dict[str, Any] | None = None
     previous_track: dict[str, Any] | None = None
