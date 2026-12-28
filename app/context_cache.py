@@ -1,12 +1,14 @@
 import asyncio
 import time
 from dataclasses import dataclass
-from typing import Awaitable, Callable
+from typing import Any, Awaitable, Callable
 
 from .models import PlaybackSnapshot
 
 PLAYLIST_NAME_TTL_SECONDS = 24 * 60 * 60
 PLAYLIST_FAILURE_TTL_SECONDS = 5 * 60
+# So many are kept over a restart.
+NAMES_LIMIT = 200
 
 
 @dataclass
@@ -23,6 +25,16 @@ class PlaylistNameCache:
         self._entries: dict[str, PlaylistNameCacheEntry] = {}
         self._in_flight: set[str] = set()
         self._last_playlist_id: str | None = None
+
+    def remember(self, now: float) -> dict[str, Any]:
+        known = [(key, entry) for key, entry in self._entries.items() if entry.name and not entry.failed and entry.expires_at > now]
+        return {key: {"name": entry.name, "at": int(entry.fetched_at)} for key, entry in known[-NAMES_LIMIT:]}
+
+    def restore(self, entries: dict[str, Any], now: float) -> None:
+        for key, entry in list(entries.items())[-NAMES_LIMIT:]:
+            at, name = entry["at"], entry["name"]
+            if key not in self._entries and isinstance(name, str) and name and 0 <= now - at < PLAYLIST_NAME_TTL_SECONDS:
+                self._entries[key] = PlaylistNameCacheEntry(name=name, fetched_at=at, expires_at=at + PLAYLIST_NAME_TTL_SECONDS)
 
     def get(self, playlist_id: str) -> str | None:
         entry = self._entries.get(playlist_id)

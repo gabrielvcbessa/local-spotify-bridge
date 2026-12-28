@@ -67,6 +67,7 @@ but follow-up state publications reconcile the UI with Spotify.
 - `app/recent_playlists.py`: the playlists that played last, and the last room, in a file.
 - `app/clean_titles.py`: takes the words about the edition out of a title.
 - `app/tidy_names.py`: song, artist and playlist names in capitals, written calmly for the knob.
+- `app/learned.py`: keeps editions, playlist beginnings and names in a small file over a restart. Never needed, only helpful.
 - `app/hearts.py`: which songs are liked. One request for the song and its neighbours; a like of the knob wins over the answers.
 - `app/editions.py`: which edition of a song plays instead of the one in the queue or a list.
 - `app/display_names.py`: short speaker names for the knob. Match by the real name.

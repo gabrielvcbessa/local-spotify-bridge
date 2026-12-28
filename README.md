@@ -1008,7 +1008,8 @@ that played last before it, then all others in the order of `sort_order`. Those 
 | `earlier` | before yesterday |
 
 The other items have no such field. The bridge sees all playback of the account, also from a phone, and keeps the
-last playlists in `recent-playlists.json` next to `DATA_PATH`. Playlists outside of the library are not in the list.
+last playlists in `recent-playlists.json` next to `DATA_PATH`. `learned.json` there keeps which editions of songs play,
+how playlists begin and what they are called. It can be deleted at any time. Playlists outside of the library are not in the list.
 `library_page` with `kind: "playlists"` keeps the old order.
 
 **The order can change while a list is open on the knob.** Take a copy of the list with its `uri`s when it opens, and

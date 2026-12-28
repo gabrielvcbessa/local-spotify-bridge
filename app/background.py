@@ -140,6 +140,7 @@ async def lifespan(_: FastAPI):
     runtime.cover_pictures.set_ready_handler(scene.pictures_changed)
     home_assistant.register()
     warn_if_open(runtime.settings)
+    runtime.learned.start()
     await runtime.broker.start()
     announcements = asyncio.create_task(run_announcements()) if runtime.settings.mqtt_enabled else None
     if runtime.spotify.spotify_configured:
@@ -150,6 +151,7 @@ async def lifespan(_: FastAPI):
     if announcements is not None:
         announcements.cancel()
     await library_poller.stop()
+    await runtime.learned.stop()
     await devices_poller.stop()
     await poller.stop()
     await runtime.cover_pictures.stop()
