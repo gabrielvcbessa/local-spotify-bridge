@@ -63,6 +63,11 @@ class Burst:
     def is_on_the_way(self, state: PlaybackSnapshot) -> bool:
         return any(is_track(track, state) for track in (self._line or [])[: len(self.steps) - 1])
 
+    def songs_before(self) -> set[str]:
+        """What a late answer can still name."""
+        line = [self.before.item_id, *(track["id"] for track in (self._line or [])[: len(self.steps) - 1])] if self.before else []
+        return {song for song in line if song}
+
     def _went_wrong_way(self, state: PlaybackSnapshot) -> bool:
         """The song before, after a "next" whose song nobody knew: rather an old answer than the end of the way."""
         previous = self.before.previous_track if self.before is not None and self._line is None else None
@@ -276,6 +281,8 @@ async def check(client: SpotifyClient, burst: Burst) -> Check:
                     broker.mark_spotify_error(exc)
                 state.queue_known = False  # The song is worth more than what comes after it.
         tell_steps(burst)
+        if confirmed and identity(state) != identity(burst.before):
+            broker.songs_left_behind(burst.songs_before() - {identity(state)})
         published = await broker.publish_if_changed(state, force=True)
         if reason == "track_restarted" or (confirmed and identity(state) == identity(burst.before)):
             broker.clear_back_transition_expected()

@@ -363,8 +363,8 @@ async def test_mqtt_devices_request_publishes_advertised_devices_library_page(mo
 async def test_mqtt_refresh_request_forces_observable_retained_state(monkeypatch):
     refreshes = []
 
-    async def fake_refresh_and_publish(_client, *, follow_up_delays=(), force_publish=False):
-        refreshes.append((tuple(follow_up_delays), force_publish))
+    async def fake_refresh_and_publish(_client, *, follow_up_delays=(), force_publish=False, wait=False):
+        refreshes.append((tuple(follow_up_delays), force_publish, wait))
         return True
 
     async def fake_publish_mqtt_status(*_args, **_kwargs):
@@ -375,7 +375,7 @@ async def test_mqtt_refresh_request_forces_observable_retained_state(monkeypatch
 
     result = await command_flow.handle_mqtt_request({"request_id": "refresh-1", "type": "refresh"})
 
-    assert refreshes == [((), True)]
+    assert refreshes == [((), True, True)]
     assert result == {"state_version": runtime.broker.version}
 
 

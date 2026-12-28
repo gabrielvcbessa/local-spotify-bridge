@@ -110,7 +110,7 @@ async def handle_mqtt_request(command: dict[str, Any]) -> dict[str, Any]:
         return {"published_topic": runtime.broker.mqtt_topic("devices"), "published_version": payload["version"]}
 
     if request_type == "refresh":
-        await knob_state.refresh_and_publish(runtime.spotify, force_publish=True)
+        await knob_state.refresh_and_publish(runtime.spotify, force_publish=True, wait=True)
         await knob_state.publish_mqtt_status()
         return {"state_version": runtime.broker.version}
 
@@ -563,6 +563,7 @@ async def handle_mqtt_command(command: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(request_id, str):
         request_id = None
     command_policy = mqtt_command_policy(command_type)
+    runtime.broker.command_begins(command_type)
     if command_type in SKIP_COMMANDS:
         return await handle_skip(command_type, command, request_id)
     before_state = runtime.broker.current_state.model_copy(deep=True) if runtime.broker.current_state is not None else None
@@ -699,6 +700,8 @@ async def handle_mqtt_command(command: dict[str, Any]) -> dict[str, Any]:
             expected_playing=expected_playing,
             follow_up_delays=command_follow_up_delays(command_type, command_policy.follow_up_refresh, combined_start),
         )
+        if result["state_confirmed"]:
+            runtime.broker.command_settled(command_type, before_state, runtime.broker.current_state)
         if result["state_confirmed"] and command_type == "select_source":
             note_first_song(command, before_state)
         if device_refresh_ok is not None:

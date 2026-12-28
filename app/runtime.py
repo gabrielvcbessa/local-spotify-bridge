@@ -7,6 +7,7 @@ import json
 import logging
 import subprocess
 import time
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
@@ -57,6 +58,13 @@ def spotify_client() -> SpotifyClient:
 
 def bridge_broker() -> ConnectionBroker:
     return broker
+
+
+async def running_command() -> AsyncIterator[None]:
+    """For the REST endpoints that change the playback: looks at the player from before them do not count."""
+    broker.forget_settled()
+    with broker.command_runs():
+        yield
 
 
 def runtime_store() -> RuntimeStore:
