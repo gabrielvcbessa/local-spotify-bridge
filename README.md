@@ -293,9 +293,9 @@ Artwork cache settings:
 
 ```dotenv
 ART_CACHE_MAX_AGE_SECONDS=604800
-ART_CACHE_MAX_BYTES=1073741824
+ART_CACHE_MAX_BYTES=209715200
 ART_MEMORY_CACHE_MAX_AGE_SECONDS=86400
-ART_MEMORY_CACHE_MAX_BYTES=1073741824
+ART_MEMORY_CACHE_MAX_BYTES=33554432
 ```
 
 The disk cache stores final display-ready RGB565 files for up to 7 days by default and prunes
@@ -365,7 +365,7 @@ SPOTIFY_QUIET_POLL_MAX_INTERVAL_SECONDS=60
 SPOTIFY_DISPLAY_OFF_POLL_INTERVAL_SECONDS=15
 SPOTIFY_QUIET_DEVICES_POLL_MAX_INTERVAL_SECONDS=300
 ACTIVE_CONSUMER_TTL_SECONDS=120
-DEBUG_TELEMETRY_MAX_EVENTS=50000
+DEBUG_TELEMETRY_MAX_EVENTS=20000
 DEBUG_TELEMETRY_RETENTION_SECONDS=604800
 SPOTIFY_RATE_LIMIT_WINDOW_SECONDS=30
 SPOTIFY_RATE_LIMIT_SOFT_REQUESTS_PER_WINDOW=20
@@ -425,7 +425,8 @@ The dashboard records two log streams:
 
 Telemetry is in-memory and private to the bridge process. `DEBUG_TELEMETRY_MAX_EVENTS` caps the ring
 buffer size and `DEBUG_TELEMETRY_RETENTION_SECONDS` controls how long events stay available. The
-defaults keep up to 50,000 events for 7 days.
+defaults keep up to 20,000 events (about 12 MB) for at most 7 days. Song and playlist ids are left out of the row
+names, so all songs share a row.
 
 ## REST API
 
@@ -544,6 +545,9 @@ GET /v1/knob/art/test-pattern.rgb565?size=240&format=rotary-lvgl
 GET /v1/art/proxy.jpg?url={spotify_image_url}&size=180
 GET /v1/art/{spotify_image_id}.rgb565?size=180&swap=lvgl&variant=player-bg
 ```
+
+The RGB565 covers are made on request. After a request the bridge also makes those of the next songs ahead, until
+nobody has asked for one for a day.
 
 The JPEG endpoints return resized square JPEGs. The RGB565 endpoints return display-ready square
 raw RGB565 bytes after center crop, resize, player-background tuning, and a baked uniform dark

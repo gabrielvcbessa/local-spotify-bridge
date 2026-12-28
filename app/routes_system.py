@@ -1,5 +1,6 @@
 """Health and debug endpoints."""
 
+import asyncio
 import time
 from typing import Any
 
@@ -102,7 +103,7 @@ async def liveness() -> JSONResponse:
 
 @router.get("/v1/debug/requests", dependencies=[Depends(require_api_key)])
 async def debug_requests(limit: int = Query(default=100, ge=0, le=1000)) -> dict[str, Any]:
-    return telemetry.snapshot(periods_seconds=DEFAULT_PERIODS_SECONDS, recent_limit=limit)
+    return await asyncio.to_thread(telemetry.snapshot, recent_limit=limit)
 
 
 @router.get("/v1/debug/events", dependencies=[Depends(require_api_key)])
@@ -113,7 +114,8 @@ async def debug_events(
     limit: int = Query(default=50, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
 ) -> dict[str, Any]:
-    return telemetry.events(
+    return await asyncio.to_thread(
+        telemetry.events,
         period_label=period,
         kind=kind,
         request_type=request_type,
@@ -127,7 +129,7 @@ async def debug_events(
 async def debug_status(limit: int = Query(default=50, ge=0, le=500)) -> dict[str, Any]:
     return {
         "health": await health(),
-        "requests": telemetry.snapshot(periods_seconds=DEFAULT_PERIODS_SECONDS, recent_limit=limit),
+        "requests": await asyncio.to_thread(telemetry.snapshot, recent_limit=limit),
     }
 
 

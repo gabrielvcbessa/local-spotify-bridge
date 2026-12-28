@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import time
 from io import BytesIO
 from typing import Any
 
@@ -20,6 +21,19 @@ mqtt_art_publish_task: asyncio.Task[None] | None = None
 mqtt_art_publish_key: str | None = None
 MQTT_ART_TOPIC_KEYS = ("art/current/rgb565", "art/next/rgb565", "art/previous/rgb565")
 mqtt_art_cleared = False
+# The older firmware loads these covers. Others never do, so they are made ahead only for somebody who asked lately.
+RGB565_WANTED_SECONDS = 24 * 3600.0
+rgb565_asked_at: float | None = None
+
+
+def note_rgb565_asked() -> None:
+    global rgb565_asked_at
+    rgb565_asked_at = time.monotonic()
+
+
+def makes_rgb565_ahead() -> bool:
+    asked_lately = rgb565_asked_at is not None and time.monotonic() - rgb565_asked_at < RGB565_WANTED_SECONDS
+    return runtime.settings.mqtt_art_enabled or asked_lately
 
 
 async def clear_unused_mqtt_art() -> None:
@@ -111,6 +125,8 @@ def mqtt_art_state_key(state: PlaybackSnapshot | None, art_options: ArtOptions) 
 
 def schedule_mqtt_art_publish(client: SpotifyClient, state: PlaybackSnapshot | None, art_options: ArtOptions) -> None:
     global mqtt_art_publish_key, mqtt_art_publish_task
+    if not makes_rgb565_ahead():
+        return
     key = mqtt_art_state_key(state, art_options)
     if key == mqtt_art_publish_key:
         return
@@ -162,13 +178,17 @@ async def cached_rgb565_art(
     url: str,
     options: ArtOptions,
 ) -> bytes:
-    cached = runtime.art_cache.get(image_id, options)
+    cached = await asyncio.to_thread(runtime.art_cache.get, image_id, options)
     if cached is not None:
         return cached
     raw = await fetch_cover(client, url)
-    payload = display_ready_rgb565(raw, options)
-    runtime.art_cache.set(image_id, options, payload)
-    return payload
+
+    def make() -> bytes:
+        payload = display_ready_rgb565(raw, options)
+        runtime.art_cache.set(image_id, options, payload)
+        return payload
+
+    return await asyncio.to_thread(make)
 
 
 def rgb565_response(payload: bytes, options: ArtOptions, image_id: str) -> Response:
@@ -206,7 +226,10 @@ async def resized_image_bytes(
     output_format: str,
 ) -> bytes:
     raw = await fetch_cover(client, url)
+    return await asyncio.to_thread(resize, raw, size, output_format)
 
+
+def resize(raw: bytes, size: int, output_format: str) -> bytes:
     with Image.open(BytesIO(raw)) as image:
         image = image.convert("RGB")
         image.thumbnail((size, size), Image.Resampling.LANCZOS)

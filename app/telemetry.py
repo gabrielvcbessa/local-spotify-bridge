@@ -4,6 +4,7 @@ from collections import deque
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 import json
+import re
 from threading import Lock
 from time import time
 from typing import Any
@@ -20,7 +21,12 @@ DEFAULT_PERIODS_SECONDS: dict[str, int] = {
 }
 
 
-@dataclass(frozen=True)
+COUNTED_AS = {"ok": "ok", "published": "ok", "skipped": "skipped"}
+# A song or a list in the path would give every one of them a row of its own.
+ID_IN_PATH = re.compile(r"(?<=/)[0-9A-Za-z]{22}(?=/|$)")
+
+
+@dataclass(frozen=True, slots=True)
 class TelemetryEvent:
     ts: float
     kind: str
@@ -44,7 +50,7 @@ class TelemetryEvent:
 
 
 class BridgeTelemetry:
-    def __init__(self, *, max_events: int = 50_000, retention_seconds: float = 7 * 24 * 3600) -> None:
+    def __init__(self, *, max_events: int = 20_000, retention_seconds: float = 7 * 24 * 3600) -> None:
         self._events: deque[TelemetryEvent] = deque(maxlen=max_events)
         self._retention_seconds = retention_seconds
         self._lock = Lock()
@@ -73,7 +79,7 @@ class BridgeTelemetry:
             TelemetryEvent(
                 ts=time(),
                 kind="spotify_api_request",
-                request_type=f"{method.upper()} {path}",
+                request_type=f"{method.upper()} {ID_IN_PATH.sub('{id}', path)}",
                 target=path,
                 status=status,
                 status_code=status_code,
@@ -129,10 +135,7 @@ class BridgeTelemetry:
             "generated_at": datetime.fromtimestamp(now, UTC).isoformat(),
             "retention_seconds": self._retention_seconds,
             "stored_events": len(events),
-            "periods": {
-                label: self._period_summary(events, now - seconds)
-                for label, seconds in periods.items()
-            },
+            "periods": self._summaries(events, now, periods),
             "recent": [event.to_dict() for event in events[-recent_limit:]][::-1],
         }
 
@@ -185,81 +188,82 @@ class BridgeTelemetry:
         while self._events and self._events[0].ts < cutoff:
             self._events.popleft()
 
-    def _period_summary(self, events: list[TelemetryEvent], cutoff: float) -> dict[str, Any]:
-        filtered = [event for event in events if event.ts >= cutoff]
-        spotify = self._aggregate(filtered, kind="spotify_api_request")
-        mqtt = self._aggregate(filtered, kind="mqtt_posting")
+    @staticmethod
+    def _summaries(events: list[TelemetryEvent], now: float, periods: dict[str, int]) -> dict[str, Any]:
+        """All periods in one pass from the newest event back, because every period contains the shorter ones."""
+        waiting = sorted(periods.items(), key=lambda period: period[1], reverse=True)
+        spotify, mqtt = _Totals(), _Totals()
+        done: dict[str, Any] = {}
+
+        def finish() -> None:
+            label, _ = waiting.pop()
+            done[label] = {
+                "total_events": spotify.count + mqtt.count,
+                "spotify_api_requests": spotify.summary(),
+                "mqtt_postings": mqtt.summary(),
+            }
+
+        for event in reversed(events):
+            while waiting and event.ts < now - waiting[-1][1]:
+                finish()
+            if not waiting:
+                break
+            (spotify if event.kind == "spotify_api_request" else mqtt).add(event)
+        while waiting:
+            finish()
+        return {label: done[label] for label in periods}
+
+
+class _Totals:
+    """Counts by type of request or topic. The events come with the newest one first."""
+
+    def __init__(self) -> None:
+        self.count = 0
+        self._rows: dict[str, _Row] = {}
+
+    def add(self, event: TelemetryEvent) -> None:
+        self.count += 1
+        row = self._rows.get(event.request_type)
+        if row is None:
+            row = self._rows[event.request_type] = _Row(event)
+        row.add(event)
+
+    def summary(self) -> dict[str, Any]:
+        rows = {name: row.summary() for name, row in sorted(self._rows.items())}
         return {
-            "total_events": len(filtered),
-            "spotify_api_requests": spotify,
-            "mqtt_postings": mqtt,
+            "total": self.count,
+            **{key: sum(row[key] for row in rows.values()) for key in ("ok", "errors", "skipped")},
+            "by_type": rows,
         }
 
-    def _aggregate(self, events: list[TelemetryEvent], *, kind: str) -> dict[str, Any]:
-        by_type: dict[str, dict[str, Any]] = {}
-        total = 0
-        failures = 0
-        skipped = 0
-        for event in events:
-            if event.kind != kind:
-                continue
-            total += 1
-            bucket = by_type.setdefault(
-                event.request_type,
-                {
-                    "count": 0,
-                    "ok": 0,
-                    "errors": 0,
-                    "skipped": 0,
-                    "avg_latency_ms": None,
-                    "last_at": None,
-                    "last_status": None,
-                    "last_status_code": None,
-                    "last_error": None,
-                    "_last_ts": 0.0,
-                    "_latency_total": 0.0,
-                    "_latency_count": 0,
-                },
-            )
-            bucket["count"] += 1
-            if event.status in {"ok", "published"}:
-                bucket["ok"] += 1
-            elif event.status == "skipped":
-                bucket["skipped"] += 1
-                skipped += 1
-            else:
-                bucket["errors"] += 1
-                failures += 1
-            if event.latency_ms is not None:
-                bucket["_latency_total"] += event.latency_ms
-                bucket["_latency_count"] += 1
-            if bucket["last_at"] is None or event.ts >= bucket["_last_ts"]:
-                bucket["_last_ts"] = event.ts
-                bucket["last_at"] = datetime.fromtimestamp(event.ts, UTC).isoformat()
-                bucket["last_status"] = event.status
-                bucket["last_status_code"] = event.status_code
-                bucket["last_error"] = event.error
 
-        for bucket in by_type.values():
-            latency_count = bucket.pop("_latency_count")
-            latency_total = bucket.pop("_latency_total")
-            bucket.pop("_last_ts", None)
-            if latency_count:
-                bucket["avg_latency_ms"] = round(latency_total / latency_count, 2)
+class _Row:
+    def __init__(self, newest: TelemetryEvent) -> None:
+        self._newest = newest
+        self._counts = {"count": 0, "ok": 0, "errors": 0, "skipped": 0}
+        self._latencies: list[float] = []
 
-        return {
-            "total": total,
-            "ok": total - failures - skipped,
-            "errors": failures,
-            "skipped": skipped,
-            "by_type": dict(sorted(by_type.items())),
+    def add(self, event: TelemetryEvent) -> None:
+        self._counts["count"] += 1
+        self._counts[COUNTED_AS.get(event.status, "errors")] += 1
+        if event.latency_ms is not None:
+            self._latencies.append(event.latency_ms)
+
+    def summary(self) -> dict[str, Any]:
+        latencies = self._latencies
+        return self._counts | {
+            "avg_latency_ms": round(sum(latencies) / len(latencies), 2) if latencies else None,
+            "last_at": datetime.fromtimestamp(self._newest.ts, UTC).isoformat(),
+            "last_status": self._newest.status,
+            "last_status_code": self._newest.status_code,
+            "last_error": self._newest.error,
         }
 
 
 telemetry = BridgeTelemetry()
 
 
-def truncate_detail(value: Any, max_chars: int = 2000) -> str | None:
+def truncate_detail(value: Any, max_chars: int = 300) -> str | None:
     if value is None:
         return None
     if not isinstance(value, str):
