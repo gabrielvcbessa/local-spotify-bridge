@@ -99,3 +99,11 @@ async def test_the_heart_stays_through_a_volume_command(made):
     await made.press(LIKE)
     await made.press(("volume_set", {"volume_percent": 44}))
     assert made.broker.current_state.item_saved is True
+
+
+async def test_a_like_does_not_turn_the_song_back(made):
+    """The place in the song is from the last look, which can be long ago."""
+    before = made.broker.current_state.progress_ms
+    made.broker.current_state_at_monotonic -= 20
+    await made.press(LIKE)
+    assert made.shown("progress_ms")[0] >= before + 20_000

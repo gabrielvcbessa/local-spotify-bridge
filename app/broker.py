@@ -633,9 +633,27 @@ class ConnectionBroker:
             self._line = self._line.model_copy(update={"item_saved": saved})
         state = self.current_state
         if state is not None and state.item_id == track_id and state.item_saved is not saved:
-            self.current_state = state.model_copy(update={"item_saved": saved})
-            self._version += 1
-            await self.publish("playback.changed", self.current_state)
+            await self.amend({"item_saved": saved})
+
+    async def amend(self, update: dict[str, Any], *, force: bool = False) -> None:
+        """Publish the known state with something that is known better, without a look at the player."""
+        state = self.as_of_now()
+        if state is None:
+            return
+        self.current_state = state.model_copy(update=update)
+        self.current_state_at_monotonic = time.monotonic()
+        self._version += 1
+        await self.publish("playback.changed", self.current_state, force_mqtt=force)
+
+    def as_of_now(self) -> PlaybackSnapshot | None:
+        """The known state, with the place in the song where it is by now."""
+        state, since = self.current_state, self.current_state_at_monotonic
+        if state is None or since is None or not state.is_playing or state.progress_ms is None:
+            return state
+        progress = state.progress_ms + int((time.monotonic() - since) * 1000)
+        if state.duration_ms:
+            progress = max(state.progress_ms, min(progress, state.duration_ms))
+        return state.model_copy(update={"progress_ms": progress})
 
     def heart_is_held(self, track_id: str, saved: bool) -> bool:
         return self._heart is not None and self._heart[:2] == (track_id, saved)
@@ -849,7 +867,7 @@ class ConnectionBroker:
         if completed is not self.current_state:
             self.current_state = completed
             self._version += 1
-            await self.publish("playback.changed", completed)
+            await self.publish("playback.changed", self.as_of_now())
 
     def mark_forward_transition_expected(self, ttl_seconds: float = 12.0) -> None:
         self._forward_transition_expected_until = time.monotonic() + ttl_seconds
@@ -889,7 +907,7 @@ class ConnectionBroker:
 
     async def publish_metadata_changed(self) -> None:
         self._version += 1
-        await self.publish("metadata.changed", self.current_state)
+        await self.publish("metadata.changed", self.as_of_now())
 
     def mark_spotify_success(self) -> None:
         self.last_poll_at = datetime.now(UTC).isoformat()
