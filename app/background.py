@@ -65,8 +65,20 @@ def consumer_idle_explanation(consumer_status: dict[str, Any]) -> dict[str, Any]
     }
 
 
+def after_poll() -> None:
+    freshness.tick()
+    if runtime.broker.playback_check_ok and not runtime.broker.command_is_running:
+        # The state is sent only when it changed, and then the status with it.
+        runtime.broker.run_in_background(knob_state.publish_status_if_changed())
+
+
+def display_woke() -> None:
+    runtime.broker.line_is_old()
+    poller.request_immediate_check()
+
+
 poller = StatePoller(
-    runtime.spotify.current_playback,
+    lambda: knob_state.regular_look(runtime.spotify),
     runtime.broker,
     runtime.settings.poll_interval_seconds,
     interval_strategy=lambda interval: runtime.spotify.next_poll_interval(interval, group="playback"),
@@ -76,7 +88,7 @@ poller = StatePoller(
     display_strategy=runtime.broker.viewer_display_state,
     quiet_max_interval_seconds=runtime.settings.spotify_quiet_poll_max_interval_seconds,
     display_off_interval_seconds=runtime.settings.spotify_display_off_poll_interval_seconds,
-    on_poll_settled=lambda: freshness.tick(),
+    on_poll_settled=lambda: after_poll(),
 )
 devices_poller = PeriodicPoller(
     lambda: knob_state.refresh_devices_and_publish(runtime.spotify),
@@ -96,7 +108,7 @@ library_poller = PeriodicPoller(
     idle_interval_seconds=runtime.settings.spotify_idle_poll_interval_seconds,
     active_strategy=runtime.has_active_consumers,
 )
-runtime.broker.set_display_active_handler(poller.request_immediate_check)
+runtime.broker.set_display_active_handler(display_woke)
 freshness = FreshnessPublisher(
     runtime.broker,
     next_check_seconds=poller.next_check_in_seconds,

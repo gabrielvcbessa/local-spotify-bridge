@@ -38,6 +38,11 @@ class PlaybackSnapshot(BaseModel):
     queue_left: int | None = Field(default=None, exclude=True)
     # The recording codes (ISRC) of the songs in the queue, by track id.
     queue_codes: dict[str, str] = Field(default_factory=dict, exclude=True)
+    # Whether the last answer about the queue belongs to this song.
+    queue_fits: bool = Field(default=False, exclude=True)
+    # When Spotify was asked for the queue and for the heart, on the monotonic clock. None asks again at the next look.
+    queue_asked_at: float | None = Field(default=None, exclude=True)
+    heart_asked_at: float | None = Field(default=None, exclude=True)
 
 
 class StateEnvelope(BaseModel):

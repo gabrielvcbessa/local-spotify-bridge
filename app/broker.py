@@ -129,7 +129,7 @@ class _Settled:
 
 
 SKIP_COMMANDS = ("next", "previous")
-LINE_FIELDS = ("next_track", "upcoming", "queue_known", "queue_left", "queue_codes")
+LINE_FIELDS = ("next_track", "upcoming", "queue_known", "queue_left", "queue_codes", "queue_fits", "queue_asked_at", "heart_asked_at")
 # What a command changes in the state. Only this can be older than the command in a late answer.
 FIELD_OF_COMMAND = {
     "volume_set": "device_volume_percent",
@@ -190,6 +190,8 @@ class ConnectionBroker:
         # The last like or unlike: the song, the new value, and until when only this one counts.
         self._heart: tuple[str, bool, float] | None = None
         self._clock = time.monotonic
+        # The place in the song that was sent last, and when.
+        self._sent_progress: tuple[int | None, float] | None = None
         self._mqtt_command_generation = 0
         self._latest_volume_generation = 0
         self._version = 0
@@ -655,6 +657,25 @@ class ConnectionBroker:
             progress = max(state.progress_ms, min(progress, state.duration_ms))
         return state.model_copy(update={"progress_ms": progress})
 
+    def _as_shown(self) -> PlaybackSnapshot | None:
+        """The known state, with the place in the song that somebody who counts on from the last message shows."""
+        state = self.current_state
+        if state is None or self._sent_progress is None:
+            return state
+        progress, since = self._sent_progress
+        if progress is not None and state.is_playing:
+            progress += int((time.monotonic() - since) * 1000)
+        return state.model_copy(update={"progress_ms": progress})
+
+    def line_is_old(self) -> None:
+        """Somebody looks now: the next look asks for the queue and the heart as well."""
+        if self._line is not None:
+            self._line = self._line.model_copy(update={"queue_asked_at": None, "heart_asked_at": None})
+
+    @property
+    def command_is_running(self) -> bool:
+        return self._commands_running > 0
+
     def heart_is_held(self, track_id: str, saved: bool) -> bool:
         return self._heart is not None and self._heart[:2] == (track_id, saved)
 
@@ -735,13 +756,15 @@ class ConnectionBroker:
             )
             new_state = self._with_adjacent_tracks(new_state)
         changed = states_are_meaningfully_different(
-            self.current_state,
+            self._as_shown(),
             new_state,
             progress_drift_ms=self._settings.state_change_progress_drift_ms,
         )
         if not changed and not force and not first_observation:
             if self.current_state is not None and new_state is not None:
                 self.current_state.queue_left = new_state.queue_left
+                self.current_state.progress_ms = new_state.progress_ms
+                self.current_state_at_monotonic = time.monotonic()
             return False
 
         self._state_initialized = True
@@ -929,6 +952,7 @@ class ConnectionBroker:
         self.playback_check_ok = False
 
     async def publish(self, event: str, state: PlaybackSnapshot | None, *, force_mqtt: bool = False) -> None:
+        self._sent_progress = (state.progress_ms if state is not None else None, time.monotonic())
         envelope = StateEnvelope(event=event, state=state, version=self._version)
         payload = envelope.model_dump(mode="json")
         text = json.dumps(payload)

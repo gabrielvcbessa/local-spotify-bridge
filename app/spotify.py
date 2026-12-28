@@ -298,17 +298,26 @@ class SpotifyClient:
         state = await self.playback_state()
         return None if state is None else await self.completed(state)
 
-    async def completed(self, state: PlaybackSnapshot) -> PlaybackSnapshot:
-        """Whether the song is saved and what comes next, asked at the same time."""
+    async def completed(self, state: PlaybackSnapshot, *, heart: bool = True) -> PlaybackSnapshot:
+        """Whether the song is saved and what comes next, asked at the same time.
+
+        Without `heart` only what comes next; the state keeps the heart that it has.
+        """
 
         async def nothing() -> None:
             return None
 
         preload = self._settings.spotify_preload_next_enabled
-        state.item_saved, following = await asyncio.gather(
-            self.track_is_saved(state.item_id) if state.item_id else nothing(),
+        asked_at = time.monotonic()
+        saved, following = await asyncio.gather(
+            self.track_is_saved(state.item_id) if heart and state.item_id else nothing(),
             self.queue_tracks(state) if preload else nothing(),
         )
+        if heart:
+            state.item_saved = saved
+            state.heart_asked_at = asked_at if saved is not None else None
+        # A queue that belongs to another song, or an empty answer, is asked again at the next look.
+        state.queue_asked_at = asked_at if not preload or state.queue_fits else None
         state.queue_known = following is not None or not preload
         state.next_track, state.upcoming = (following[0], following[1:]) if following else (None, [])
         return state
@@ -326,6 +335,8 @@ class SpotifyClient:
 
         With `state`, a queue that still belongs to another song counts only as far as it fits.
         """
+        if state is not None:
+            state.queue_fits = False
         try:
             payload = await self.queue()
         except httpx.HTTPStatusError:
@@ -351,6 +362,7 @@ class SpotifyClient:
                 fits = place is not None
                 queue = queue[place + 1 :] if fits else []
         if state is not None:
+            state.queue_fits = fits
             state.queue_left = 0 if fits and not queue else None
             state.queue_codes = {item["id"]: code for item in queue if (code := recording_code(item)) and item.get("id")}
         previews = [compact_track_preview(item) for item in queue]
