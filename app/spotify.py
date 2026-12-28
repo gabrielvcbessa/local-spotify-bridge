@@ -1,7 +1,9 @@
 import base64
 import asyncio
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from time import perf_counter
 from typing import Any
 from urllib.parse import urlencode
@@ -30,6 +32,32 @@ class SpotifyNotConfigured(RuntimeError):
 
 class SpotifyAuthNotConfigured(RuntimeError):
     pass
+
+
+class SpotifyPaused(RuntimeError):
+    """Spotify wants no requests for longer than this command can wait. Nothing was sent."""
+
+    def __init__(self, seconds: float) -> None:
+        super().__init__(f"Spotify asks for a pause of {seconds:.0f} more seconds")
+        self.seconds = seconds
+
+
+# Per task: a command does not wait long for the end of a pause, because nobody expects it any more by then.
+_patience: ContextVar[float | None] = ContextVar("spotify_patience", default=None)
+
+
+def limit_patience(seconds: float | None) -> None:
+    """For the rest of this task."""
+    _patience.set(seconds)
+
+
+@contextmanager
+def patience(seconds: float | None) -> Iterator[None]:
+    token = _patience.set(seconds)
+    try:
+        yield
+    finally:
+        _patience.reset(token)
 
 
 def response_preview(response: httpx.Response | None) -> str | None:
@@ -193,6 +221,9 @@ class SpotifyClient:
         group = self._rate_limit_group(method, path)
         limiter = self._rate_limiter_for(group)
         wait_seconds = limiter.wait_seconds()
+        limit = _patience.get()
+        if limit is not None and wait_seconds > limit:
+            raise SpotifyPaused(wait_seconds)
         if wait_seconds > 0:
             await asyncio.sleep(wait_seconds)
         limiter.record_request()

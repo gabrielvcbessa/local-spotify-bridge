@@ -7,14 +7,14 @@ from typing import Any
 import httpx
 
 from . import background, device_targets, knob_state, library_payloads, runtime, scene, skips
-from .broker import SKIP_COMMANDS
+from .broker import FIELD_OF_COMMAND, SKIP_COMMANDS
 from .clock import clock_payload
 from .errors import FAILED, NOT_ALLOWED, SPOTIFY_BUSY, CommandRefused, DeviceNotSafeForControl, StartOutcomeUnclear, blames_device, error_envelope
 from .models import PlaybackSnapshot
 from .mqtt_commands import mqtt_command_policy, play_library_item_body, playback_body_from_mqtt
 from .play_history import playback_context
 from .recent_playlists import playing_playlist
-from .spotify import SpotifyClient
+from .spotify import SpotifyClient, SpotifyPaused, patience
 from .store import TargetDevice
 
 
@@ -160,7 +160,8 @@ async def start_source(
     except httpx.HTTPStatusError as exc:
         if not blames_device(exc.response):
             raise
-        await move_and_start(play, refusal=exc)
+        with patience(None):  # Once the old music is paused, waiting is better than silence.
+            await move_and_start(play, refusal=exc)
     # Later commands without a device, volume above all, have to reach the speaker that plays now.
     runtime.store.set_target_device(TargetDevice(device_id=device_id))
 
@@ -516,6 +517,14 @@ def command_state_convergence(
     return None, "no_specific_convergence_rule"
 
 
+def what_changes(command_type: str, command: dict[str, Any], expected_playing: bool | None) -> dict[str, Any]:
+    if command_type == "seek":
+        return {"progress_ms": command["position_ms"]}
+    values = {"volume_set": "volume_percent", "shuffle_set": "enabled", "repeat_set": "mode"}
+    value = command[values[command_type]] if command_type in values else expected_playing
+    return {FIELD_OF_COMMAND[command_type]: value}
+
+
 async def look_until_changed(
     client: SpotifyClient,
     *,
@@ -540,6 +549,12 @@ async def look_until_changed(
             return result_of_check(True, "superseded_by_newer_volume", False, clock() - started_at)
         try:
             state = await client.playback_state()
+        except SpotifyPaused:
+            if broker.current_state is None:
+                break
+            # Spotify took the command and may not be asked for a while. The next poll tells more.
+            await broker.amend(what_changes(command_type, command, expected_playing), force=True)
+            return result_of_check(True, "accepted_by_spotify", True, clock() - started_at)
         except Exception as exc:
             broker.mark_spotify_error(exc)
             continue
@@ -618,6 +633,11 @@ def command_follow_up_delays(command_type: str, follow_up: bool, combined_start:
 
 
 async def handle_mqtt_command(command: dict[str, Any]) -> dict[str, Any]:
+    with patience(runtime.COMMAND_PATIENCE_SECONDS):
+        return await carry_out(command)
+
+
+async def carry_out(command: dict[str, Any]) -> dict[str, Any]:
     command_type = command.get("type")
     if not isinstance(command_type, str):
         raise ValueError("MQTT command requires a string 'type'.")
@@ -879,6 +899,9 @@ async def handle_skip(command_type: str, command: dict[str, Any], request_id: st
             handed_over = True
             # No word about a confirmation: this one gets none of its own.
             return metadata | {"confirmation_reason": "another_skip_follows"}
+        except SpotifyPaused:
+            # Spotify took it and may not be asked for a while. The next poll shows the song.
+            return metadata | {"confirmation_reason": "accepted_by_spotify"}
         result = result_of_check(checked.confirmed, checked.reason, checked.published, checked.seconds)
         return await finish_checked_command(command_type, request_id, result, True)
     except Exception as exc:

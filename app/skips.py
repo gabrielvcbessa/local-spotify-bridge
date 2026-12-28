@@ -19,7 +19,7 @@ import httpx
 from . import device_targets, runtime
 from .models import PlaybackSnapshot
 from .play_history import is_track
-from .spotify import SpotifyClient
+from .spotify import SpotifyClient, SpotifyPaused
 
 
 # Spotify often names the old song for a second. These are the pauses before each question.
@@ -238,6 +238,9 @@ async def check(client: SpotifyClient, burst: Burst) -> Check:
             break
         except Exception as exc:
             if isinstance(exc, AnotherSkipWaits):
+                raise
+            if isinstance(exc, SpotifyPaused):
+                tell_steps(burst)
                 raise
             broker.mark_spotify_error(exc)
             continue

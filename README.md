@@ -338,6 +338,9 @@ come first. `/health.polling.display` shows the display state in use.
 
 Spotify `429 Retry-After` cooldowns are tracked by endpoint group, so a playlist cooldown does not
 block `/me/player` now-playing refreshes.
+When such a pause would hold a command back for more than 2 seconds, the command is refused at once with
+`spotify_busy`, and nothing is sent later. If only the reads have to pause, an accepted command ends with
+`"confirmation_reason": "accepted_by_spotify"`.
 
 `/health.polling` reports whether the bridge currently detects active consumers and which active or
 idle lower bounds are being used. That makes it easy to confirm whether the bridge is in fast
@@ -1217,7 +1220,7 @@ A failed command or request carries `error_envelope.code`:
 
 | Code | Meaning |
 | --- | --- |
-| `spotify_busy` | Spotify limits requests or has a problem; try again later |
+| `spotify_busy` | Spotify limits requests or has a problem; try again later. After a limit nothing was carried out |
 | `device_gone` | the speaker is not available |
 | `not_connected` | the bridge cannot reach Spotify |
 | `needs_login` | the Spotify login is missing or expired |
