@@ -734,11 +734,7 @@ async def carry_out(command: dict[str, Any]) -> dict[str, Any]:
             device_id = command.get("device_id")
             if not isinstance(device_id, str) or not device_id:
                 raise ValueError("transfer requires device_id.")
-            readiness = await device_targets.target_device_readiness(runtime.spotify, TargetDevice(device_id=device_id), refresh=True)
-            if not readiness.get("safe_for_live_control", False):
-                raise DeviceNotSafeForControl("transfer", readiness.get("risks", []))
-            play = command.get("play", True)
-            await runtime.spotify.transfer_playback(device_id, bool(play))
+            await device_targets.move_to_device(runtime.spotify, device_id, play=bool(command.get("play", True)))
             if command.get("set_target"):
                 runtime.store.set_target_device(TargetDevice(device_id=device_id))
         elif command_type == "shuffle_set":
