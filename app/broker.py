@@ -218,6 +218,9 @@ class ConnectionBroker:
         self._mqtt_request_results_by_request_id: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._mqtt_rpc_history: deque[dict[str, Any]] = deque(maxlen=64)
         self._mqtt_payload_fingerprints: dict[str, str] = {}
+        # The last retained message of each topic, for a server that forgot it or never got it.
+        self._mqtt_retained: dict[str, str | bytes] = {}
+        self._was_connected = False
         self._mqtt_retained_payloads: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._forward_transition_expected_until = 0.0
         self._back_transition_expected_until = 0.0
@@ -321,6 +324,8 @@ class ConnectionBroker:
         client.loop_start()
         self._mqtt_client = client
         self._mqtt_payload_fingerprints = {}
+        self._mqtt_retained = {}
+        self._was_connected = False
         await self.publish_mqtt_config()
 
     async def stop(self) -> None:
@@ -1048,8 +1053,21 @@ class ConnectionBroker:
             self._mqtt_loop.call_soon_threadsafe(self._schedule_connect_hooks)
 
     def _schedule_connect_hooks(self) -> None:
+        if self._was_connected:
+            self._spawn(self.send_retained_again())
+        self._was_connected = True
         for hook in self._mqtt_connect_hooks:
             self._spawn(hook())
+
+    async def send_retained_again(self) -> None:
+        """After a reconnect. The server may have restarted without what it had, or missed a message meanwhile."""
+        if self._mqtt_client is None:
+            return
+        for topic, payload in list(self._mqtt_retained.items()):
+            self._mqtt_client.publish(topic, payload, qos=self._settings.mqtt_qos, retain=True)
+        if self._state_initialized:
+            # Once more, with the place in the song where it is by now.
+            await self.publish("playback.refreshed", self.as_of_now(), force_mqtt=True)
 
     def _spawn(self, coroutine: Awaitable[None]) -> None:
         task = asyncio.ensure_future(coroutine)
@@ -1401,6 +1419,7 @@ class ConnectionBroker:
         text = json.dumps(payload)
         payload_bytes = len(text.encode())
         if retain:
+            self._mqtt_retained[topic] = text
             fingerprint = mqtt_payload_fingerprint(payload)
             if not force and self._mqtt_payload_fingerprints.get(topic) == fingerprint:
                 self._remember_retained_payload(
@@ -1449,6 +1468,7 @@ class ConnectionBroker:
             return False
 
         if retain:
+            self._mqtt_retained[topic] = payload
             fingerprint = f"bytes:{hashlib.sha256(payload).hexdigest()}"
             detail = f"<{len(payload)} binary bytes sha256={hashlib.sha256(payload).hexdigest()}>"
             if self._mqtt_payload_fingerprints.get(topic) == fingerprint:
