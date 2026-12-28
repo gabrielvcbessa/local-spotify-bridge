@@ -50,6 +50,7 @@ but follow-up state publications reconcile the UI with Spotify.
 - `app/home_assistant.py`: MQTT discovery, bridge health, and buttons.
 - `app/speaker_suggestion.py`: matches a room or speaker hint to a device.
 - `app/firmware_updates.py`: checks and serves the signed knob firmware package.
+- `app/watchdog.py`: ends a bridge that no longer works, so that Docker starts it again.
 - `app/healthcheck.py`, `docker/entrypoint.py`: container health and user change.
 - `app/image_fetch.py`: the only place that loads images from outside.
 - `app/art.py`: image proxy, resize/cache, and display-ready RGB565 conversion.

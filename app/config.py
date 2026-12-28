@@ -106,6 +106,8 @@ class Settings(BaseSettings):
         alias="COMMAND_FOLLOWUP_REFRESH_PROFILES_SECONDS",
     )
     state_change_progress_drift_ms: int = Field(default=5000, alias="STATE_CHANGE_PROGRESS_DRIFT_MS")
+    # Only where something starts the process again after it ended, as Docker does.
+    restart_when_unhealthy: bool = Field(default=False, alias="RESTART_WHEN_UNHEALTHY")
     debug_telemetry_max_events: int = Field(default=20000, alias="DEBUG_TELEMETRY_MAX_EVENTS")
     debug_telemetry_retention_seconds: int = Field(default=604800, alias="DEBUG_TELEMETRY_RETENTION_SECONDS")
 

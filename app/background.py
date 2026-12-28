@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
@@ -13,6 +14,7 @@ from .broker import PeriodicPoller, StatePoller
 from .freshness import FreshnessPublisher
 from .home_assistant import HomeAssistantDiscovery
 from .security import warn_if_open
+from .watchdog import Watchdog
 
 
 logger = logging.getLogger(__name__)
@@ -123,6 +125,29 @@ home_assistant = HomeAssistantDiscovery(
 )
 
 
+# A new connection from a new process can help once. When the server is really away, ending does not bring it back.
+MQTT_LOST_SECONDS = 15 * 60.0
+
+
+def problem_that_a_restart_solves() -> str | None:
+    if runtime.spotify.spotify_configured and not poller.alive:
+        return "playback_poller_stopped"
+    broker = runtime.broker
+    lost_at = broker.last_mqtt_disconnect_monotonic
+    if (
+        runtime.settings.mqtt_enabled
+        and not broker.mqtt_connected
+        and broker.last_mqtt_connect_at is not None  # Otherwise a server that is away would restart the bridge for ever.
+        and lost_at is not None
+        and time.monotonic() - lost_at > MQTT_LOST_SECONDS
+    ):
+        return "mqtt_disconnected"
+    return None
+
+
+watchdog = Watchdog(problem_that_a_restart_solves)
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     runtime.broker.set_mqtt_snapshot_factory(knob_state.mqtt_knob_snapshot)
@@ -147,7 +172,10 @@ async def lifespan(_: FastAPI):
         poller.start()
         devices_poller.start()
         library_poller.start()
+    if runtime.settings.restart_when_unhealthy:
+        watchdog.start()
     yield
+    watchdog.stop()
     if announcements is not None:
         announcements.cancel()
     await library_poller.stop()

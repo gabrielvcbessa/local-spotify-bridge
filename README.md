@@ -251,7 +251,11 @@ MQTT_ENABLED=true docker compose --profile mqtt up --build
 
 The container has a health check: `docker ps` shows `healthy` when `/health/live` answers. It turns
 unhealthy when the playback poller stopped or the MQTT server has been unreachable for five minutes.
-A Spotify outage does not count. Docker itself does not restart an unhealthy container. Logs are
+A Spotify outage does not count. Docker itself does not restart an unhealthy container, so the bridge
+ends its own process and `restart: unless-stopped` starts it again (`RESTART_WHEN_UNHEALTHY=true` in the
+compose file, off elsewhere): when the event loop is stuck or the playback poller stopped for two minutes,
+or when an MQTT connection that worked is gone for 15 minutes. The last happens once, not again and again
+while the MQTT server is away. It needs no access to Docker. Logs are
 limited to three files of 10 MB per service.
 
 ### Upgrade From An Image That Ran As Root
