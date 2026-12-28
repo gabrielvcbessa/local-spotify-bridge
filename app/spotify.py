@@ -6,14 +6,14 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from time import perf_counter
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import unquote_plus, urlencode
 
 import httpx
 
 from .config import Settings
 from .context_starts import UPCOMING_TRACKS
-from .editions import linked_from, recording_code, same_recording
-from .hearts import Hearts
+from .editions import is_episode, linked_from, recording_code, same_recording
+from .hearts import Hearts, can_have_heart
 from .image_fetch import fetch_image
 from .models import CompactLibraryItem, CompactPage, PlaybackSnapshot
 from .play_history import HISTORY_LIMIT, is_same_song, older_tracks, track_preview_from_snapshot
@@ -358,7 +358,7 @@ class SpotifyClient:
         )
         if heart:
             state.item_saved = saved
-            state.heart_asked_at = asked_at if saved is not None or not state.item_id else None
+            state.heart_asked_at = asked_at if saved is not None or not can_have_heart(state) else None
         # A queue that belongs to another song, or an empty answer, is asked again at the next look.
         state.queue_asked_at = asked_at if not preload or state.queue_fits else None
         state.queue_known = following is not None or not preload
@@ -367,7 +367,10 @@ class SpotifyClient:
 
     async def playback_state(self) -> PlaybackSnapshot | None:
         """Only the player state, in one request."""
-        payload = await self.request("GET", "/me/player", expected_statuses={200, 204})
+        # Without this Spotify says of a podcast only that something plays.
+        payload = await self.request(
+            "GET", "/me/player", params={"additional_types": "track,episode"}, expected_statuses={200, 204}
+        )
         return None if payload is None else self.as_announced(normalize_playback(payload))
 
     async def queue(self) -> Any:
@@ -387,9 +390,11 @@ class SpotifyClient:
         queue = payload.get("queue", []) if isinstance(payload, dict) else []
         playing = payload.get("currently_playing") if isinstance(payload, dict) else None
         fits = False
+        if state is not None and not state.item_id and not state.item_uri and isinstance(playing, dict) and playing.get("id"):
+            return None  # Nobody knows what plays, and this queue belongs to something else.
         if state is not None and state.item_id and isinstance(playing, dict) and playing.get("id"):
             # The queue can name another edition of the same song, with another id.
-            song = {"title": state.title, "artists": state.artists, "duration_ms": state.duration_ms}
+            song = {"uri": state.item_uri, "title": state.title, "artists": state.artists, "duration_ms": state.duration_ms}
 
             played = state.raw.get("item") if isinstance(state.raw, dict) else None
             ids = {state.item_id, played.get("id") if isinstance(played, dict) else None}
@@ -410,16 +415,16 @@ class SpotifyClient:
             state.queue_codes = {item["id"]: code for item in queue if (code := recording_code(item)) and item.get("id")}
         previews = [compact_track_preview(item) for item in queue]
         first = next((place for place, preview in enumerate(previews) if preview is not None), None)
-        if first is None:
-            return [] if fits else None
-        following = [previews[first]]
-        if not fits or first > 0:
-            return following  # Nobody said that this queue belongs to the song, or something else comes before.
+        if first is None or first > 0:
+            return [] if fits else None  # Something comes next that nobody can name. Never the one after it instead.
+        following = [previews[0]]
+        if not fits:
+            return following  # Nobody said that this queue belongs to the song.
         known = [track_preview_from_snapshot(state)]
         if is_same_song(known[0], following[0]):
             return following  # The song that plays, again: with it Spotify repeats or fills up.
         known += following
-        for preview in previews[first + 1 : first + 1 + UPCOMING_TRACKS]:
+        for preview in previews[1 : 1 + UPCOMING_TRACKS]:
             # Spotify fills a short queue up with the same songs again.
             if preview is None or any(is_same_song(track, preview) for track in known):
                 break
@@ -499,8 +504,13 @@ class SpotifyClient:
     async def ask_hearts(self, state: PlaybackSnapshot) -> bool | None:
         """Whether this song is liked. The same request asks about the songs near it."""
         songs = self.hearts.worth_asking(state)
+        if not songs:
+            return None
         self.hearts.asked(songs)
         answers = await self.tracks_are_saved(songs)
+        if not can_have_heart(state):
+            self.hearts.learn(answers)
+            return None
         if not answers or state.item_id not in answers:
             return None
         self.hearts.learn(answers)
@@ -648,16 +658,14 @@ def compact_tracks(payload: dict[str, Any]) -> CompactPage:
     items = []
     for entry in payload.get("items", []):
         track = entry.get("track") or entry
-        album = track.get("album") or {}
-        images = album.get("images") or []
-        artists = [artist.get("name", "") for artist in track.get("artists", []) if artist.get("name")]
+        shown = shown_fields(track)
         items.append(
             CompactLibraryItem(
                 id=track.get("id"),
-                uri=track.get("uri"),
-                title=track.get("name") or "Untitled track",
-                subtitle=", ".join(artists) if artists else album.get("name"),
-                image_url=images[0]["url"] if images else None,
+                uri=shown["uri"],
+                title=shown["title"] or "Untitled track",
+                subtitle=", ".join(shown["artists"]) or shown["album"],
+                image_url=shown["album_art_url"],
                 duration_ms=track.get("duration_ms"),
                 explicit=track.get("explicit"),
                 playable=track.get("is_playable"),
@@ -679,24 +687,42 @@ def compact_recent_tracks(payload: dict[str, Any], *, limit: int, offset: int) -
 
 
 def compact_track_preview(track: dict[str, Any] | None) -> dict[str, Any] | None:
-    if not isinstance(track, dict) or track.get("type") != "track":
+    if not isinstance(track, dict) or track.get("type") not in ("track", "episode"):
         return None
 
-    album = track.get("album") or {}
-    images = album.get("images") or []
-    album_art_url = images[0]["url"] if images else None
-    artists = [artist.get("name", "") for artist in track.get("artists", []) if artist.get("name")]
-    album_art_id = spotify_image_id(album_art_url)
+    shown = shown_fields(track)
     return {
         "id": track.get("id"),
-        "uri": track.get("uri"),
-        "title": track.get("name"),
-        "artists": artists,
-        "artist_text": ", ".join(artists),
-        "album": album.get("name"),
-        "album_art_url": album_art_url,
-        "album_art_id": album_art_id,
+        "uri": shown["uri"],
+        "title": shown["title"],
+        "artists": shown["artists"],
+        "artist_text": ", ".join(shown["artists"]),
+        "album": shown["album"],
+        "album_art_url": shown["album_art_url"],
+        "album_art_id": spotify_image_id(shown["album_art_url"]),
         "duration_ms": track.get("duration_ms"),
+    }
+
+
+def shown_fields(item: dict[str, Any]) -> dict[str, Any]:
+    """What a song and an episode have in common on a display. An episode has the name of its show as artist and album."""
+    album = item.get("album") or {}
+    artists = [artist.get("name", "") for artist in item.get("artists") or [] if artist.get("name")]
+    images = album.get("images") or []
+    title, uri, name = item.get("name"), item.get("uri"), album.get("name")
+    if item.get("type") == "episode":
+        show = item.get("show") or {}
+        # Without `show`, as an episode in the list of a playlist can come, the fields of a song hold the same.
+        name = show.get("name") or name
+        artists = [show["name"]] if show.get("name") else artists or ([name] if name else [])
+        images = item.get("images") or show.get("images") or images
+        uri = uri or (f"spotify:episode:{item['id']}" if item.get("id") else None)
+    return {
+        "uri": uri,
+        "title": title,
+        "artists": artists,
+        "album": name,
+        "album_art_url": images[0]["url"] if images else None,
     }
 
 
@@ -710,23 +736,25 @@ def compact_page(payload: dict[str, Any], items: list[CompactLibraryItem]) -> Co
 
 def normalize_playback(payload: dict[str, Any]) -> PlaybackSnapshot:
     item = payload.get("item") or {}
-    album = item.get("album") or {}
-    images = album.get("images") or []
-    album_art_url = images[0]["url"] if images else None
-    album_art_id = spotify_image_id(album_art_url)
+    shown = shown_fields(item)
+    album_art_id = spotify_image_id(shown["album_art_url"])
     device = payload.get("device") or {}
-    artists = [artist.get("name", "") for artist in item.get("artists", []) if artist.get("name")]
+    title = shown["title"]
+    if not title and payload.get("is_playing"):
+        title = name_in_local_uri(shown["uri"]) or words_without_item(payload.get("currently_playing_type"))
+    if is_episode(shown):
+        payload = payload | {"item": without_descriptions(item)}
 
     return PlaybackSnapshot(
         is_playing=bool(payload.get("is_playing")),
         progress_ms=payload.get("progress_ms"),
         item_id=item.get("id"),
-        item_uri=item.get("uri"),
+        item_uri=shown["uri"],
         item_type=item.get("type"),
-        title=item.get("name"),
-        artists=artists,
-        album=album.get("name"),
-        album_art_url=album_art_url,
+        title=title,
+        artists=shown["artists"],
+        album=shown["album"],
+        album_art_url=shown["album_art_url"],
         album_art_id=album_art_id,
         knob_art_version=album_art_id,
         duration_ms=item.get("duration_ms"),
@@ -741,6 +769,23 @@ def normalize_playback(payload: dict[str, Any]) -> PlaybackSnapshot:
         repeat_state=payload.get("repeat_state"),
         raw=payload,
     )
+
+
+def words_without_item(playing_type: Any) -> str:
+    """For something that plays and that Spotify does not name. The knob takes an empty title for silence."""
+    return {"ad": "Advertisement", "episode": "Podcast", "track": "Unknown song"}.get(playing_type, "Unknown audio")
+
+
+def name_in_local_uri(uri: str | None) -> str | None:
+    """A file of the user can come without a name, but its address has it: spotify:local:artist:album:title:seconds."""
+    parts = uri.split(":") if uri else []
+    return unquote_plus(parts[4]).strip() or None if len(parts) == 6 and parts[1] == "local" else None
+
+
+def without_descriptions(episode: dict[str, Any]) -> dict[str, Any]:
+    """They can be longer than all the rest of the message."""
+    kept = {key: value for key, value in episode.items() if key not in ("description", "html_description")}
+    return kept | {"show": without_descriptions(kept["show"])} if isinstance(kept.get("show"), dict) else kept
 
 
 def spotify_image_id(url: str | None) -> str | None:

@@ -97,7 +97,7 @@ async def test_current_playback_preloads_first_queue_track():
     async def handler(request: httpx.Request) -> httpx.Response:
         if request.url.host == "accounts.spotify.com":
             return httpx.Response(200, json={"access_token": "token", "expires_in": 3600})
-        if str(request.url).endswith("/v1/me/player"):
+        if str(request.url).endswith("/v1/me/player?additional_types=track%2Cepisode"):
             return httpx.Response(
                 200,
                 json={

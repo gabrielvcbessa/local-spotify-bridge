@@ -180,8 +180,16 @@ def recording_code(item: Any) -> str | None:
     return code.replace("-", "").strip().upper() or None if isinstance(code, str) else None
 
 
+def is_episode(track: Any) -> bool:
+    """Of a podcast. It has one id and no editions, and it cannot be in the liked songs."""
+    uri = track.get("uri") if isinstance(track, dict) else None
+    return isinstance(uri, str) and uri.startswith("spotify:episode:")
+
+
 def same_recording(one: Track, other: Track) -> bool:
     """Equal names but for the punctuation ("Song - Live", "Song (Live)"), the same artists and length."""
+    if is_episode(one) or is_episode(other):
+        return bool(one.get("uri") == other.get("uri"))  # The daily news has the same name every day.
     name = _plain(one.get("title"))
     if not name or name != _plain(other.get("title")):
         return False
@@ -194,6 +202,8 @@ def same_recording(one: Track, other: Track) -> bool:
 
 def similar_name(one: Track, other: Track) -> bool:
     """Weaker, for a song that is expected in this place: "Song" and "Song (feat. X)", with an artist in common."""
+    if is_episode(one) or is_episode(other):
+        return False
     names = sorted((_plain(one.get("title")), _plain(other.get("title"))), key=len)
     artists = [{_plain(artist) for artist in track.get("artists") or []} for track in (one, other)]
     return bool(names[0] and f"{names[1]} ".startswith(f"{names[0]} ") and artists[0] & artists[1])

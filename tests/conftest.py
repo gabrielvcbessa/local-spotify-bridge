@@ -3,7 +3,7 @@ import os
 
 import pytest
 
-from app import library_payloads, open_reads, runtime
+from app import device_targets, library_payloads, open_reads, runtime
 from app.config import Settings
 from app.recent_playlists import RecentPlaylists
 
@@ -33,6 +33,7 @@ def no_song_pictures(monkeypatch):
 @pytest.fixture(autouse=True)
 def nobody_read_before(monkeypatch):
     monkeypatch.setattr(open_reads, "open_reads", open_reads.OpenReads())
+    monkeypatch.setattr(device_targets, "cached_devices_at", None)
 
 
 @pytest.fixture(autouse=True)

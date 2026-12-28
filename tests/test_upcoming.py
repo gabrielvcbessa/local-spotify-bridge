@@ -56,6 +56,7 @@ class Spotify:
 
 
 EPISODE = {"type": "episode", "id": "e", "name": "Talk"}
+OTHER = {"type": "chapter", "id": "o", "name": "One"}
 
 
 @pytest.mark.parametrize(
@@ -65,10 +66,12 @@ EPISODE = {"type": "episode", "id": "e", "name": "Talk"}
         ("a", ["b", "c"], "b", ["c"]),
         ("a", ["b"], "b", []),
         ("a", [], None, []),
-        # The first entry that is no song, or that Spotify repeats, ends the list.
-        ("a", ["b", "c", EPISODE, "d"], "b", ["c"]),
+        ("a", ["b", "c", EPISODE, "d"], "b", ["c", "e", "d"]),
+        ("a", [EPISODE, "b", "c"], "e", ["b", "c"]),
+        # The first entry that nobody can name, or that Spotify repeats, ends the list.
+        ("a", ["b", "c", OTHER, "d"], "b", ["c"]),
         ("a", ["b", None, "c"], "b", []),
-        ("a", [EPISODE, "b", "c"], "b", []),
+        ("a", [OTHER, "b", "c"], None, []),
         ("a", ["b", "a", "c"], "b", []),
         ("a", ["b", "c", "b", "c"], "b", ["c"]),
         ("a", ["a", "a", "a"], "a", []),

@@ -11,7 +11,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Iterable
 from typing import Any
 
-from .editions import linked_from
+from .editions import is_episode, linked_from
 from .models import PlaybackSnapshot
 
 
@@ -109,19 +109,25 @@ class Hearts:
 
     def worth_asking(self, state: PlaybackSnapshot) -> list[str]:
         """The playing song first, then those near it, as far as they are known before the queue is."""
-        item = state.raw.get("item") if isinstance(state.raw, dict) else None
-        songs = [state.item_id, item.get("id") if isinstance(item, dict) else None, linked_from(item)]
+        songs: list[str | None] = []
+        if can_have_heart(state):
+            item = state.raw.get("item") if isinstance(state.raw, dict) else None
+            songs = [state.item_id, item.get("id") if isinstance(item, dict) else None, linked_from(item)]
         near = self.around()
         if near is not None:
-            songs += [near.item_id, *neighbours(near)]
+            songs += [near.item_id if can_have_heart(near) else None, *neighbours(near)]
         songs += neighbours(state)
         ids = dict.fromkeys(one for song in songs if song for one in self.ids(song))
         return list(ids)[:MOST_IDS]
 
 
+def can_have_heart(state: PlaybackSnapshot) -> bool:
+    return bool(state.item_id) and not is_episode({"uri": state.item_uri})
+
+
 def neighbours(state: PlaybackSnapshot | None) -> list[str]:
-    """The next song, the one before, and those that come later."""
+    """The next song, the one before, and those that come later. Without episodes."""
     if state is None:
         return []
     tracks: list[dict[str, Any] | None] = [state.next_track, state.previous_track, *state.upcoming]
-    return [track["id"] for track in tracks if track is not None and track.get("id")]
+    return [track["id"] for track in tracks if track is not None and track.get("id") and not is_episode(track)]

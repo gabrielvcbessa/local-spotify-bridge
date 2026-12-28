@@ -9,12 +9,17 @@ import httpx
 from fastapi import HTTPException
 
 from . import knob_state, runtime
+from .errors import DeviceNotSafeForControl
 from .knob_mqtt import devices_payload, envelope
 from .spotify import SpotifyClient
 from .store import TargetDevice
 
 
 cached_devices: list[dict[str, Any]] | None = None
+# On the monotonic clock.
+cached_devices_at: float | None = None
+# A list this young is good enough to try a move. Spotify says when it is wrong.
+DEVICES_RECENT_SECONDS = 60.0
 # The regular poll looks every five seconds while music plays and the display is on.
 STATE_IS_FRESH_SECONDS = 10.0
 
@@ -107,14 +112,35 @@ async def send_to_target(
 
 
 async def current_devices(client: SpotifyClient, *, refresh: bool = False) -> list[dict[str, Any]]:
-    global cached_devices
+    global cached_devices, cached_devices_at
     if cached_devices is not None and not refresh:
         return cached_devices
 
     payload = await client.devices()
     devices = payload.get("devices", []) if isinstance(payload, dict) else []
-    cached_devices = devices
+    cached_devices, cached_devices_at = devices, time.monotonic()
     return devices
+
+
+async def move_to_device(client: SpotifyClient, device_id: str, *, play: bool) -> None:
+    """Move the music at once when a recent list has this speaker, and ask for the list again only when Spotify refuses."""
+
+    async def is_safe(*, refresh: bool) -> dict[str, Any]:
+        return await target_device_readiness(client, TargetDevice(device_id=device_id), refresh=refresh)
+
+    if cached_devices_at is not None and time.monotonic() - cached_devices_at < DEVICES_RECENT_SECONDS:
+        if (await is_safe(refresh=False)).get("safe_for_live_control", False):
+            try:
+                await client.transfer_playback(device_id, play)
+                return
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code != 404:
+                    raise
+                # No such speaker, so nothing moved. A new list says why, or that it is back.
+    readiness = await is_safe(refresh=True)
+    if not readiness.get("safe_for_live_control", False):
+        raise DeviceNotSafeForControl("transfer", readiness.get("risks", []))
+    await client.transfer_playback(device_id, play)
 
 
 def active_device_id(devices: list[dict[str, Any]]) -> str | None:

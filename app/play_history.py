@@ -250,7 +250,7 @@ def _played_in(state: PlaybackSnapshot, tracks: list[Track]) -> list[Track]:
 
 def is_track(track: Track, state: PlaybackSnapshot) -> bool:
     """Whether this song plays, in this edition or in another one."""
-    playing = {"title": state.title, "artists": state.artists, "duration_ms": state.duration_ms}
+    playing = {"uri": state.item_uri, "title": state.title, "artists": state.artists, "duration_ms": state.duration_ms}
     return _is_same_id(track, state) or same_recording(track, playing)
 
 
@@ -285,8 +285,8 @@ def playback_track_changed(previous: PlaybackSnapshot | None, current: PlaybackS
 
 
 def track_preview_from_snapshot(state: PlaybackSnapshot) -> dict[str, Any] | None:
-    if not state.item_id and not state.item_uri and not state.title:
-        return None
+    if not state.item_id and not state.item_uri:
+        return None  # Its title says only what kind of thing plays, see `words_without_item`.
     context = playback_context(state)
     return {
         "id": state.item_id,
