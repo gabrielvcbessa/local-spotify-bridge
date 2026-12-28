@@ -70,6 +70,10 @@ def response_preview(response: httpx.Response | None) -> str | None:
         return f"<{len(response.content)} binary bytes>"
 
 
+# A token this young that is refused is no better the next time. The login itself is the problem.
+NEW_TOKEN_SECONDS = 60.0
+
+
 class SpotifyClient:
     def __init__(
         self,
@@ -84,6 +88,7 @@ class SpotifyClient:
         self.as_announced: Callable[[PlaybackSnapshot], PlaybackSnapshot] = lambda state: state
         self.hearts = Hearts()
         self._access_token: str | None = None
+        self._token_fetched_at = float("-inf")
         self._token_expires_at = 0.0
         self._rate_limiters: dict[str, SpotifyRateLimiter] = {}
         self._default_rate_limiter = SpotifyRateLimiter(
@@ -122,6 +127,7 @@ class SpotifyClient:
         response.raise_for_status()
         payload = response.json()
         self._access_token = payload["access_token"]
+        self._token_fetched_at = time.monotonic()
         self._token_expires_at = time.time() + int(payload.get("expires_in", 3600))
         return self._access_token
 
@@ -217,6 +223,31 @@ class SpotifyClient:
         params: dict[str, Any] | None = None,
         json: dict[str, Any] | None = None,
         expected_statuses: set[int] | None = None,
+    ) -> Any:
+        try:
+            return await self._request(method, path, params, json, expected_statuses)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code != 401 or not self._drop_token(exc.request.headers.get("Authorization")):
+                raise
+        # Spotify carried nothing out, so with a new token even a skip can safely be sent again.
+        return await self._request(method, path, params, json, expected_statuses)
+
+    def _drop_token(self, refused: str | None) -> bool:
+        """Forget a token that Spotify no longer accepts. False when the one just fetched was refused as well."""
+        if self._access_token is None or refused != f"Bearer {self._access_token}":
+            return True  # Somebody else has already dropped it.
+        if time.monotonic() - self._token_fetched_at < NEW_TOKEN_SECONDS:
+            return False
+        self._access_token = None
+        return True
+
+    async def _request(
+        self,
+        method: str,
+        path: str,
+        params: dict[str, Any] | None,
+        json: dict[str, Any] | None,
+        expected_statuses: set[int] | None,
     ) -> Any:
         expected = expected_statuses or {200}
         token = await self._token()
