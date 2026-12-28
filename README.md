@@ -497,8 +497,10 @@ the player alone, and only the last answer is published. A newer volume ends the
 result then has `"confirmation_reason": "superseded_by_newer_volume"`.
 
 Like and unlike are done when Spotify has accepted them: `state`, then a result with `"state_confirmed": true`,
-`"confirmation_reason": "accepted_by_spotify"` and `track_saved`. The bridge asks two and six seconds later
-whether it arrived, and takes the heart back in `state` if not. Until then an older answer does not change it.
+`"confirmation_reason": "accepted_by_spotify"` and `track_saved`. The bridge asks after 5, 30 and
+90 seconds whether it arrived, because Spotify's list can deny an accepted like for a while, and takes the heart back
+in `state` if the last answer still says so. Until then no other answer changes it. An unlike takes every known id of
+the recording out of the list.
 
 `next` and `previous` by MQTT have their own way, in `app/skips.py`, and the profiles only count for their REST
 calls:
@@ -825,6 +827,8 @@ Firmware behavior:
 - `previous_track` is the song before this one, to show on the way back. Spotify does not tell it, so the bridge
   remembers the last 20 songs of the same playlist or album; see [Going Back](#going-back). It is advisory, never
   the current song, and `null` when the bridge knows none.
+- `next_track`, `previous_track` and each entry of `upcoming` have `"saved": true` or `false`, whether the song is liked.
+  The key is missing when the bridge does not know. All of them come from one request.
 - `upcoming`, the last field, lists 0 to 3 songs that come after `next_track`, in order and with the same fields except
   `art`, so that the knob can show each song of several quick steps. An empty or missing list means that they are not known.
   - They come from the queue request that finds `next_track`; the bridge sends no other for them. The list ends before

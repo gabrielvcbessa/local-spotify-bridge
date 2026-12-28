@@ -41,6 +41,13 @@ class Editions:
     def knows(self, track_id: str) -> bool:
         return track_id in self._plays
 
+    def other_ids(self, track_id: str) -> list[str]:
+        """The ids that stand for the same recording: what plays for this one, and for what this one plays."""
+        plays = (self._plays.get(track_id) or {}).get("id")
+        asked = [song for song, track in self._plays.items() if track["id"] in (track_id, plays)]
+        shown = [song for song, track in self._shown_as.items() if track.get("id") == track_id]
+        return [song for song in (plays, *asked, *shown) if song and song != track_id]
+
     def learn(self, track_id: str | None, plays: Track) -> None:
         if not track_id or not plays.get("id"):
             return

@@ -76,6 +76,10 @@ QUEUE_FRESH_SECONDS = 15.0
 HEART_FRESH_SECONDS = 30.0
 
 
+def is_due(asked_at: float | None, fresh_seconds: float, now: float) -> bool:
+    return asked_at is None or now - asked_at >= fresh_seconds
+
+
 async def regular_look(client: SpotifyClient) -> PlaybackSnapshot | None:
     """The player each time, and the rest only when it can have changed."""
     state = await client.playback_state()
@@ -83,13 +87,20 @@ async def regular_look(client: SpotifyClient) -> PlaybackSnapshot | None:
         return None
     known = runtime.broker.with_known_line(state)
     now = time.monotonic()
-    if known is None or known.queue_asked_at is None or known.heart_asked_at is None:
+    if known is None:
         return await client.completed(state)
-    if now - known.heart_asked_at >= HEART_FRESH_SECONDS:
-        return await client.completed(state)
-    if now - known.queue_asked_at >= QUEUE_FRESH_SECONDS:
+    around = runtime.broker.current_state
+    beside = [track.get("id") for track in (around.next_track, around.previous_track) if track] if around is not None else []
+    # A song that just came near has never been asked about, and the next skip may lead to it.
+    ask_hearts = is_due(known.heart_asked_at, HEART_FRESH_SECONDS, now) or any(
+        song and runtime.broker.hearts.of(song) is None for song in beside
+    )
+    if is_due(known.queue_asked_at, QUEUE_FRESH_SECONDS, now):
         state.item_saved, state.heart_asked_at = known.item_saved, known.heart_asked_at
-        return await client.completed(state, heart=False)
+        return await client.completed(state, heart=ask_hearts)
+    if ask_hearts:
+        known.item_saved = await client.ask_hearts(known)
+        known.heart_asked_at = now if known.item_saved is not None else None
     return known
 
 
@@ -177,6 +188,7 @@ async def mqtt_knob_snapshot(version: int, state, force_publish: bool = False) -
         spotify_configured=runtime.spotify.spotify_configured,
         art_options=art_options,
         context_name=context_name,
+        saved_of=runtime.broker.hearts.of,
     )
     artwork.annotate_mqtt_art(snapshot, state, art_options)
     await runtime.broker.publish_mqtt_retained(

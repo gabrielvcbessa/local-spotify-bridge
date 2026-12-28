@@ -141,6 +141,7 @@ async def get_knob_snapshot(
         art_options=art_options,
         art_hash=art_hash,
         context_name=context_name,
+        saved_of=state_broker.hearts.of,
     )
 
 

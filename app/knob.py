@@ -1,6 +1,7 @@
 import hashlib
 import json
 import time
+from collections.abc import Callable
 from typing import Any
 
 from .art import ArtOptions, art_version
@@ -36,6 +37,7 @@ def knob_snapshot(
     art_options: ArtOptions,
     art_hash: str | None = None,
     context_name: str | None = None,
+    saved_of: Callable[[str | None], bool | None] | None = None,
 ) -> dict[str, Any]:
     updated_at_ms = int(time.time() * 1000)
     if state is None:
@@ -90,8 +92,13 @@ def knob_snapshot(
     art = knob_art_payload(state, base_url, art_options)
     next_track = knob_cached_track_payload(state.next_track, base_url, art_options)
     previous_track = knob_cached_track_payload(state.previous_track, base_url, art_options)
+    if saved_of is not None:
+        # The key is left out when nobody knows.
+        next_track, previous_track = with_heart(next_track, saved_of), with_heart(previous_track, saved_of)
     # Without `art`, to keep the message small. The pictures of these songs are in `scene`.
     upcoming = [track | shown_names(track.get("title"), track.get("artists")) for track in state.upcoming]
+    if saved_of is not None:
+        upcoming = [with_heart(track, saved_of) for track in upcoming]
 
     playback_hash = stable_hash(
         {
@@ -135,6 +142,11 @@ def knob_snapshot(
         # At the end, because older firmware takes the first field with a name.
         "upcoming": upcoming,
     }
+
+
+def with_heart(track: dict[str, Any] | None, saved_of: Callable[[str | None], bool | None]) -> dict[str, Any] | None:
+    saved = saved_of(track.get("id")) if track is not None else None
+    return track if saved is None else track | {"saved": saved}
 
 
 def knob_cached_track_payload(

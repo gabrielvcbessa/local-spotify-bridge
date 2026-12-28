@@ -18,6 +18,7 @@ from .config import Settings
 from .context_starts import ContextStarts, starts_again, with_start
 from .editions import Editions
 from .errors import FAILED, INVALID_PAYLOAD, error_code_for_exception, error_envelope, exception_envelope
+from .hearts import Hearts, neighbours
 from .models import PlaybackSnapshot, StateEnvelope
 from .play_history import (
     TRACK_END_MS,
@@ -141,8 +142,6 @@ FIELD_OF_COMMAND = {
 }
 # Spotify can still name the old value for a moment after it has named the new one.
 OLD_ANSWER_SECONDS = 3.0
-# The list of liked songs can be older than the player. Then the check of the like has long decided.
-OLD_HEART_SECONDS = 10.0
 # Somebody who asks for a fresh state waits this long for the end of a running command.
 LOOK_WAITS_SECONDS = 4.0
 # Longer than any check after a skip. Only a fault could leave the state held for that long.
@@ -187,8 +186,9 @@ class ConnectionBroker:
         # The last state whose queue Spotify told, as it came.
         self._line: PlaybackSnapshot | None = None
         self._songs_left_behind: tuple[frozenset[str], float] = (frozenset(), 0.0)
-        # The last like or unlike: the song, the new value, and until when only this one counts.
-        self._heart: tuple[str, bool, float] | None = None
+        self.hearts = Hearts()
+        self.hearts.around = lambda: self.current_state
+        self._hearts_sent: list[bool | None] = []
         self._clock = time.monotonic
         # The place in the song that was sent last, and when.
         self._sent_progress: tuple[int | None, float] | None = None
@@ -227,6 +227,7 @@ class ConnectionBroker:
         self._skip_steps_until = 0.0
         self._history = PlayHistory()
         self.editions = Editions()
+        self.hearts.other_ids = self.editions.other_ids
         self._edition_lookup: Callable[[str], Awaitable[dict[str, Any] | None]] | None = None
         self._edition_lookup_allowed: Callable[[], bool] = lambda: True
         self._edition_asked: str | None = None
@@ -630,12 +631,20 @@ class ConnectionBroker:
 
     async def set_heart(self, track_id: str, saved: bool, *, hold: bool = True) -> None:
         """Show at once that this song is liked, or is not. With `hold`, an older answer does not change it back."""
-        self._heart = (track_id, saved, self._clock() + OLD_HEART_SECONDS) if hold else None
-        if self._line is not None and self._line.item_id == track_id:
-            self._line = self._line.model_copy(update={"item_saved": saved})
+        if hold:
+            self.hearts.hold(track_id, saved)
+        else:
+            self.hearts.let_go(track_id, saved)
         state = self.current_state
-        if state is not None and state.item_id == track_id and state.item_saved is not saved:
+        if state is None:
+            return
+        if state.item_id == track_id and state.item_saved is not saved:
             await self.amend({"item_saved": saved})
+        elif self._neighbour_hearts(state) != self._hearts_sent:
+            await self.amend({})
+
+    def _neighbour_hearts(self, state: PlaybackSnapshot | None) -> list[bool | None]:
+        return [self.hearts.of(song) for song in neighbours(state)]
 
     async def amend(self, update: dict[str, Any], *, force: bool = False) -> None:
         """Publish the known state with something that is known better, without a look at the player."""
@@ -676,16 +685,14 @@ class ConnectionBroker:
     def command_is_running(self) -> bool:
         return self._commands_running > 0
 
-    def heart_is_held(self, track_id: str, saved: bool) -> bool:
-        return self._heart is not None and self._heart[:2] == (track_id, saved)
-
     def _heart_of(self, state: PlaybackSnapshot) -> bool | None:
-        if self._heart is not None and self._heart[0] == state.item_id and self._clock() < self._heart[2]:
-            return self._heart[1]
+        held = self.hearts.held(state.item_id)
+        if held is not None:
+            return held
         known = self.current_state
         if state.item_saved is None and known is not None and state.item_id and known.item_id == state.item_id:
             return known.item_saved  # The question failed. That is no reason to forget the answer.
-        return state.item_saved
+        return self.hearts.of(state.item_id) if state.item_saved is None else state.item_saved
 
     def run_in_background(self, work: Awaitable[None]) -> None:
         self._spawn(work)
@@ -715,7 +722,8 @@ class ConnectionBroker:
         if self._line is None or self._line_key(state) != self._line_key(self._line):
             return None
         line, current = self._line, self.current_state
-        saved = current.item_saved if current is not None and current.item_id == state.item_id else line.item_saved
+        same = current is not None and current.item_id == state.item_id
+        saved = current.item_saved if same else self.hearts.of(state.item_id)
         return state.model_copy(update={field: getattr(line, field) for field in LINE_FIELDS} | {"item_saved": saved})
 
     @staticmethod
@@ -759,7 +767,7 @@ class ConnectionBroker:
             self._as_shown(),
             new_state,
             progress_drift_ms=self._settings.state_change_progress_drift_ms,
-        )
+        ) or self._neighbour_hearts(new_state) != self._hearts_sent
         if not changed and not force and not first_observation:
             if self.current_state is not None and new_state is not None:
                 self.current_state.queue_left = new_state.queue_left
@@ -952,6 +960,7 @@ class ConnectionBroker:
         self.playback_check_ok = False
 
     async def publish(self, event: str, state: PlaybackSnapshot | None, *, force_mqtt: bool = False) -> None:
+        self._hearts_sent = self._neighbour_hearts(state)
         self._sent_progress = (state.progress_ms if state is not None else None, time.monotonic())
         envelope = StateEnvelope(event=event, state=state, version=self._version)
         payload = envelope.model_dump(mode="json")

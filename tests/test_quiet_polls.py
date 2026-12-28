@@ -51,7 +51,7 @@ def topics(made):
 
 async def test_a_minute_of_one_song(monkeypatch):
     made = await bridge(monkeypatch)
-    await knob_state.publish_status_if_changed()
+    await poll(made)  # The hearts of the next songs.
     made.mqtt.sent.clear()
     paths = await poll(made, 12)
     assert (paths.count(PLAYER), paths.count(QUEUE), paths.count(HEART)) == (12, 4, 2)

@@ -12,7 +12,8 @@ import httpx
 
 from .config import Settings
 from .context_starts import UPCOMING_TRACKS
-from .editions import recording_code, same_recording
+from .editions import linked_from, recording_code, same_recording
+from .hearts import Hearts
 from .image_fetch import fetch_image
 from .models import CompactLibraryItem, CompactPage, PlaybackSnapshot
 from .play_history import HISTORY_LIMIT, is_same_song, older_tracks, track_preview_from_snapshot
@@ -81,6 +82,7 @@ class SpotifyClient:
         self._http = http or httpx.AsyncClient(timeout=20, limits=CONNECTIONS)
         # Gives a song the name with which it was announced; see `Editions.as_announced`.
         self.as_announced: Callable[[PlaybackSnapshot], PlaybackSnapshot] = lambda state: state
+        self.hearts = Hearts()
         self._access_token: str | None = None
         self._token_expires_at = 0.0
         self._rate_limiters: dict[str, SpotifyRateLimiter] = {}
@@ -310,12 +312,12 @@ class SpotifyClient:
         preload = self._settings.spotify_preload_next_enabled
         asked_at = time.monotonic()
         saved, following = await asyncio.gather(
-            self.track_is_saved(state.item_id) if heart and state.item_id else nothing(),
+            self.ask_hearts(state) if heart and state.item_id else nothing(),
             self.queue_tracks(state) if preload else nothing(),
         )
         if heart:
             state.item_saved = saved
-            state.heart_asked_at = asked_at if saved is not None else None
+            state.heart_asked_at = asked_at if saved is not None or not state.item_id else None
         # A queue that belongs to another song, or an empty answer, is asked again at the next look.
         state.queue_asked_at = asked_at if not preload or state.queue_fits else None
         state.queue_known = following is not None or not preload
@@ -453,14 +455,24 @@ class SpotifyClient:
     async def remove_saved_track(self, track_id: str) -> None:
         await self.request("DELETE", "/me/tracks", params={"ids": track_id}, expected_statuses={200, 204})
 
-    async def track_is_saved(self, track_id: str) -> bool | None:
-        try:
-            payload = await self.request("GET", "/me/tracks/contains", params={"ids": track_id})
-        except httpx.HTTPStatusError:
+    async def ask_hearts(self, state: PlaybackSnapshot) -> bool | None:
+        """Whether this song is liked. The same request asks about the songs near it."""
+        answers = await self.tracks_are_saved(self.hearts.worth_asking(state))
+        if not answers or state.item_id not in answers:
             return None
-        if isinstance(payload, list) and payload:
-            return bool(payload[0])
-        return None
+        self.hearts.learn(answers)
+        played = state.raw.get("item") if isinstance(state.raw, dict) else None
+        ids = (played.get("id"), linked_from(played)) if isinstance(played, dict) else ()
+        held = self.hearts.held(state.item_id)
+        return held if held is not None else self.hearts.of(state.item_id) or any(answers.get(song) for song in ids)
+
+    async def tracks_are_saved(self, track_ids: list[str]) -> dict[str, bool]:
+        """Empty when Spotify does not say."""
+        try:
+            payload = await self.request("GET", "/me/tracks/contains", params={"ids": ",".join(track_ids)})
+        except httpx.HTTPStatusError:
+            return {}
+        return {song: bool(saved) for song, saved in zip(track_ids, payload, strict=False)} if isinstance(payload, list) else {}
 
     async def devices(self) -> Any:
         return await self.request("GET", "/me/player/devices")
