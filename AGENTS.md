@@ -25,6 +25,8 @@ but follow-up state publications reconcile the UI with Spotify.
 - `app/background.py`: lifespan, pollers, and the periodic announcements.
 - `app/command_flow.py`: MQTT request/command handlers and command confirmation.
 - `app/skips.py`: next and previous: one after the other, one check after the last. Never send a skip twice.
+- Every look at the player that is not the check of a command goes through `broker.look`: an answer from
+  before a command must never bring the old state back.
 - `app/knob_state.py`: knob state, status, config, and the refreshes behind them.
 - `app/device_targets.py`: device list, target speaker, and readiness checks.
 - `app/library_payloads.py`, `app/artwork.py`: library payloads and covers.

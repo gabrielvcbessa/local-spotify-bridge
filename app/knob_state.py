@@ -74,8 +74,11 @@ async def refresh_and_publish(
     *,
     follow_up_delays: tuple[float, ...] = (),
     force_publish: bool = False,
+    wait: bool = False,
 ) -> bool:
-    published = await runtime.broker.publish_if_changed(await client.current_playback(), force=force_publish)
+    published = await runtime.broker.look(
+        client.current_playback, force=force_publish, wait=wait, own_command=not wait
+    )
     for delay in follow_up_delays:
         asyncio.create_task(delayed_refresh_and_publish(client, delay))
     return published
@@ -134,7 +137,7 @@ async def refresh_devices_after_successful_command(client: SpotifyClient) -> boo
 async def delayed_refresh_and_publish(client: SpotifyClient, delay_seconds: float) -> None:
     await asyncio.sleep(delay_seconds)
     try:
-        await runtime.broker.publish_if_changed(await client.current_playback())
+        await runtime.broker.look(client.current_playback)
     except Exception as exc:
         runtime.broker.mark_spotify_error(exc)
 

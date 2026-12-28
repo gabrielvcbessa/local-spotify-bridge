@@ -338,6 +338,9 @@ come first. `/health.polling.display` shows the display state in use.
 
 Spotify `429 Retry-After` cooldowns are tracked by endpoint group, so a playlist cooldown does not
 block `/me/player` now-playing refreshes.
+When such a pause would hold a command back for more than 2 seconds, the command is refused at once with
+`spotify_busy`, and nothing is sent later. If only the reads have to pause, an accepted command ends with
+`"confirmation_reason": "accepted_by_spotify"`.
 
 `/health.polling` reports whether the bridge currently detects active consumers and which active or
 idle lower bounds are being used. That makes it easy to confirm whether the bridge is in fast
@@ -482,11 +485,20 @@ curl -X POST -H "X-API-Key: $BRIDGE_API_KEY" http://localhost:8090/v1/control/tr
 
 MQTT commands move through `pending`, `accepted`, and `confirmed` phases. `accepted` means Spotify
 accepted the API operation, but the retained status remains pending until fresh playback state
-proves the requested track, playing state, volume, mode, saved state, or device change. The bridge
+proves the requested track, playing state, volume, mode, or device change. The bridge
 retries at the command-specific checkpoints and returns `state_confirmed:false` if Spotify never
 converges, allowing firmware to roll back its optimistic preview. `transfer` also refreshes the
 retained devices topic. Tune the confirmation checkpoints with
 `COMMAND_FOLLOWUP_REFRESH_DELAYS_SECONDS` and `COMMAND_FOLLOWUP_REFRESH_PROFILES_SECONDS`.
+
+Volume, play, pause, seek, shuffle and repeat go straight to Spotify when the last look, at most 10 seconds
+old, shows the stored speaker. The device list is asked only when it does not, or after a 404. Each look asks
+the player alone, and only the last answer is published. A newer volume ends the check of an older one, whose
+result then has `"confirmation_reason": "superseded_by_newer_volume"`.
+
+Like and unlike are done when Spotify has accepted them: `state`, then a result with `"state_confirmed": true`,
+`"confirmation_reason": "accepted_by_spotify"` and `track_saved`. The bridge asks two and six seconds later
+whether it arrived, and takes the heart back in `state` if not. Until then an older answer does not change it.
 
 `next` and `previous` by MQTT have their own way, in `app/skips.py`, and the profiles only count for their REST
 calls:
@@ -1208,7 +1220,7 @@ A failed command or request carries `error_envelope.code`:
 
 | Code | Meaning |
 | --- | --- |
-| `spotify_busy` | Spotify limits requests or has a problem; try again later |
+| `spotify_busy` | Spotify limits requests or has a problem; try again later. After a limit nothing was carried out |
 | `device_gone` | the speaker is not available |
 | `not_connected` | the bridge cannot reach Spotify |
 | `needs_login` | the Spotify login is missing or expired |

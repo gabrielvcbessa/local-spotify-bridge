@@ -7,14 +7,14 @@ from typing import Any
 import httpx
 
 from . import background, device_targets, knob_state, library_payloads, runtime, scene, skips
-from .broker import SKIP_COMMANDS
+from .broker import FIELD_OF_COMMAND, SKIP_COMMANDS
 from .clock import clock_payload
 from .errors import FAILED, NOT_ALLOWED, SPOTIFY_BUSY, CommandRefused, DeviceNotSafeForControl, StartOutcomeUnclear, blames_device, error_envelope
 from .models import PlaybackSnapshot
 from .mqtt_commands import mqtt_command_policy, play_library_item_body, playback_body_from_mqtt
 from .play_history import playback_context
 from .recent_playlists import playing_playlist
-from .spotify import SpotifyClient
+from .spotify import SpotifyClient, SpotifyPaused, patience
 from .store import TargetDevice
 
 
@@ -26,6 +26,16 @@ BRING_BACK_SECONDS = 3.0
 READ_LIMIT_SECONDS = 1.2
 WATCH_SECONDS = 2.0
 WATCH_STEP_SECONDS = 0.4
+
+
+# These show in the player itself. The queue is asked after them only when it can have changed.
+SEEN_IN_THE_PLAYER = {"play", "pause", "play_pause", "volume_set", "seek", "shuffle_set", "repeat_set"}
+LINE_STAYS = {"play", "pause", "play_pause", "volume_set", "seek"}
+# After the usual looks, for a slow speaker. A look is one small request.
+LAST_LOOKS = (1.4, 2.2)
+# When the list of liked songs is asked whether a like arrived. Twice, because it can be behind.
+# Spotify accepted the like, yet its list can deny it for well over 15 seconds. Only a late "no" counts.
+LIKE_CHECK_PAUSES = (5.0, 25.0, 60.0)
 
 
 def expected_playing_for_command(command_type: str, command: dict[str, Any] | None = None, *, currently_playing: bool | None = None) -> bool | None:
@@ -110,7 +120,7 @@ async def handle_mqtt_request(command: dict[str, Any]) -> dict[str, Any]:
         return {"published_topic": runtime.broker.mqtt_topic("devices"), "published_version": payload["version"]}
 
     if request_type == "refresh":
-        await knob_state.refresh_and_publish(runtime.spotify, force_publish=True)
+        await knob_state.refresh_and_publish(runtime.spotify, force_publish=True, wait=True)
         await knob_state.publish_mqtt_status()
         return {"state_version": runtime.broker.version}
 
@@ -151,7 +161,8 @@ async def start_source(
     except httpx.HTTPStatusError as exc:
         if not blames_device(exc.response):
             raise
-        await move_and_start(play, refusal=exc)
+        with patience(None):  # Once the old music is paused, waiting is better than silence.
+            await move_and_start(play, refusal=exc)
     # Later commands without a device, volume above all, have to reach the speaker that plays now.
     runtime.store.set_target_device(TargetDevice(device_id=device_id))
 
@@ -507,6 +518,68 @@ def command_state_convergence(
     return None, "no_specific_convergence_rule"
 
 
+def what_changes(command_type: str, command: dict[str, Any], expected_playing: bool | None) -> dict[str, Any]:
+    if command_type == "seek":
+        return {"progress_ms": command["position_ms"]}
+    values = {"volume_set": "volume_percent", "shuffle_set": "enabled", "repeat_set": "mode"}
+    value = command[values[command_type]] if command_type in values else expected_playing
+    return {FIELD_OF_COMMAND[command_type]: value}
+
+
+async def look_until_changed(
+    client: SpotifyClient,
+    *,
+    command_type: str,
+    command: dict[str, Any],
+    before: PlaybackSnapshot | None,
+    expected_playing: bool | None,
+    pauses: tuple[float, ...],
+) -> dict[str, Any]:
+    """One request per look, because the player alone decides. Only the last answer is published.
+
+    `pauses` count from the first look. An answer without the change is an old one, not news for the knob.
+    """
+    broker, clock = runtime.broker, asyncio.get_running_loop().time
+    started_at = clock()
+    state: PlaybackSnapshot | None = None
+    answered, confirmed, reason = False, False, "state_not_refreshed"
+    for pause in (0.0, *pauses):
+        if pause > clock() - started_at:
+            await asyncio.sleep(pause - (clock() - started_at))
+        if command_type == "volume_set" and broker.newer_volume_waits():
+            return result_of_check(True, "superseded_by_newer_volume", False, clock() - started_at)
+        try:
+            state = await client.playback_state()
+        except SpotifyPaused:
+            if broker.current_state is None:
+                break
+            # Spotify took the command and may not be asked for a while. The next poll tells more.
+            await broker.amend(what_changes(command_type, command, expected_playing), force=True)
+            return result_of_check(True, "accepted_by_spotify", True, clock() - started_at)
+        except Exception as exc:
+            broker.mark_spotify_error(exc)
+            continue
+        answered = True
+        matches, reason = command_state_convergence(command_type, command, before, state, expected_playing)
+        if matches is None:
+            reason = f"{reason}:authoritative_refresh"
+        confirmed = matches is not False
+        if confirmed:
+            break
+    if answered and state is not None:
+        known = broker.with_known_line(state) if command_type in LINE_STAYS else None
+        if known is None:
+            try:
+                state = await client.completed(state)
+            except Exception as exc:
+                broker.mark_spotify_error(exc)
+                state.queue_known = False
+        else:
+            state = known
+    published = answered and await broker.publish_if_changed(state, force=True)
+    return result_of_check(confirmed and published, reason, published, clock() - started_at)
+
+
 async def refresh_until_command_converged(
     client: SpotifyClient,
     *,
@@ -516,6 +589,11 @@ async def refresh_until_command_converged(
     expected_playing: bool | None,
     follow_up_delays: tuple[float, ...],
 ) -> dict[str, Any]:
+    if command_type in SEEN_IN_THE_PLAYER and not (command_type == "play" and playback_body_from_mqtt(command)):
+        return await look_until_changed(
+            client, command_type=command_type, command=command, before=before, expected_playing=expected_playing,
+            pauses=(*follow_up_delays, *LAST_LOOKS),
+        )
     started_at = asyncio.get_running_loop().time()
     published_state = False
     confirmed: bool | None = None
@@ -556,6 +634,11 @@ def command_follow_up_delays(command_type: str, follow_up: bool, combined_start:
 
 
 async def handle_mqtt_command(command: dict[str, Any]) -> dict[str, Any]:
+    with patience(runtime.COMMAND_PATIENCE_SECONDS):
+        return await carry_out(command)
+
+
+async def carry_out(command: dict[str, Any]) -> dict[str, Any]:
     command_type = command.get("type")
     if not isinstance(command_type, str):
         raise ValueError("MQTT command requires a string 'type'.")
@@ -563,6 +646,7 @@ async def handle_mqtt_command(command: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(request_id, str):
         request_id = None
     command_policy = mqtt_command_policy(command_type)
+    runtime.broker.command_begins(command_type)
     if command_type in SKIP_COMMANDS:
         return await handle_skip(command_type, command, request_id)
     before_state = runtime.broker.current_state.model_copy(deep=True) if runtime.broker.current_state is not None else None
@@ -574,18 +658,19 @@ async def handle_mqtt_command(command: dict[str, Any]) -> dict[str, Any]:
         command_pending=True,
         command_metadata={"phase": "pending"},
     )
+
+    async def send(to_device: Callable[[str | None], Awaitable[None]]) -> None:
+        await device_targets.send_to_target(runtime.spotify, command_type, command, to_device)
+
     try:
         if command_type == "play_pause":
-            device_id = await device_targets.verified_live_control_device_id(runtime.spotify, command.get("device_id"), command_type=command_type)
-            if currently_playing:
-                await runtime.spotify.pause(device_id=device_id)
-            else:
-                await runtime.spotify.play(device_id=device_id)
+            switch = runtime.spotify.pause if currently_playing else runtime.spotify.play
+            await send(lambda device_id: switch(device_id=device_id))
         elif command_type == "play":
             body = playback_body_from_mqtt(command)
-            await runtime.spotify.play(body=body, device_id=await device_targets.verified_live_control_device_id(runtime.spotify, command.get("device_id"), command_type=command_type))
+            await send(lambda device_id: runtime.spotify.play(body=body, device_id=device_id))
         elif command_type == "pause":
-            await runtime.spotify.pause(device_id=await device_targets.verified_live_control_device_id(runtime.spotify, command.get("device_id"), command_type=command_type))
+            await send(lambda device_id: runtime.spotify.pause(device_id=device_id))
         elif command_type == "volume_set":
             volume_percent = command.get("volume_percent")
             if not isinstance(volume_percent, int):
@@ -621,15 +706,12 @@ async def handle_mqtt_command(command: dict[str, Any]) -> dict[str, Any]:
                     command_metadata=result,
                 )
                 return result
-            await runtime.spotify.set_volume(volume_percent, await device_targets.command_device_id(runtime.spotify, command.get("device_id")))
+            await send(lambda device_id: runtime.spotify.set_volume(volume_percent, device_id))
         elif command_type == "seek":
             position_ms = command.get("position_ms")
             if not isinstance(position_ms, int) or position_ms < 0:
                 raise ValueError("seek requires non-negative integer position_ms.")
-            await runtime.spotify.seek(
-                position_ms,
-                await device_targets.verified_live_control_device_id(runtime.spotify, command.get("device_id"), command_type=command_type),
-            )
+            await send(lambda device_id: runtime.spotify.seek(position_ms, device_id))
         elif command_type == "select_source":
             context_uri = command.get("uri") or command.get("context_uri")
             if not isinstance(context_uri, str) or not context_uri:
@@ -650,22 +732,15 @@ async def handle_mqtt_command(command: dict[str, Any]) -> dict[str, Any]:
             enabled = command.get("enabled")
             if not isinstance(enabled, bool):
                 raise ValueError("shuffle_set requires boolean enabled.")
-            await runtime.spotify.set_shuffle(
-                enabled,
-                await device_targets.verified_live_control_device_id(runtime.spotify, command.get("device_id"), command_type=command_type),
-            )
+            await send(lambda device_id: runtime.spotify.set_shuffle(enabled, device_id))
         elif command_type == "repeat_set":
             mode = command.get("mode")
             if not isinstance(mode, str):
                 raise ValueError("repeat_set requires string mode.")
-            await runtime.spotify.set_repeat(
-                mode,
-                await device_targets.verified_live_control_device_id(runtime.spotify, command.get("device_id"), command_type=command_type),
-            )
-        elif command_type == "save_current_track":
-            await runtime.spotify.save_track(track_id_from_command_or_state(command, runtime.broker.current_state))
-        elif command_type == "unsave_current_track":
-            await runtime.spotify.remove_saved_track(track_id_from_command_or_state(command, runtime.broker.current_state))
+            await send(lambda device_id: runtime.spotify.set_repeat(mode, device_id))
+        elif command_type in ("save_current_track", "unsave_current_track"):
+            result = await set_like(track_id_from_command_or_state(command, before_state), command_type == "save_current_track")
+            return await finish_checked_command(command_type, request_id, result, expected_playing)
         elif command_type == "play_library_item":
             await start_source(runtime.spotify, command, play_library_item_body(command), command_type=command_type, before=before_state)
         elif command_type == "play_last":
@@ -699,15 +774,13 @@ async def handle_mqtt_command(command: dict[str, Any]) -> dict[str, Any]:
             expected_playing=expected_playing,
             follow_up_delays=command_follow_up_delays(command_type, command_policy.follow_up_refresh, combined_start),
         )
+        if result["state_confirmed"]:
+            runtime.broker.command_settled(command_type, before_state, runtime.broker.current_state)
         if result["state_confirmed"] and command_type == "select_source":
             note_first_song(command, before_state)
         if device_refresh_ok is not None:
             result["device_refresh_ok"] = device_refresh_ok
             result["published_devices"] = device_refresh_ok
-        if command_type == "save_current_track":
-            result["track_saved"] = True
-        elif command_type == "unsave_current_track":
-            result["track_saved"] = False
         return await finish_checked_command(command_type, request_id, result, expected_playing)
     except Exception as exc:
         await knob_state.publish_mqtt_status(
@@ -719,6 +792,38 @@ async def handle_mqtt_command(command: dict[str, Any]) -> dict[str, Any]:
             command_metadata={"phase": "failed", "state_confirmed": False},
         )
         raise
+
+
+async def set_like(track_id: str, saved: bool) -> dict[str, Any]:
+    """Done when Spotify took it: it writes the list itself, and no speaker is involved. The check comes later."""
+    started_at = asyncio.get_running_loop().time()
+    if saved:
+        await runtime.spotify.save_track(track_id)
+    else:
+        await runtime.spotify.remove_saved_track(track_id)
+    runtime.broker.mark_mqtt_command_accepted()
+    await runtime.broker.set_heart(track_id, saved)
+    runtime.broker.run_in_background(check_like(runtime.spotify, track_id, saved))
+    seconds = asyncio.get_running_loop().time() - started_at
+    return result_of_check(True, "accepted_by_spotify", True, seconds) | {"track_saved": saved}
+
+
+async def check_like(client: SpotifyClient, track_id: str, saved: bool) -> None:
+    """If the list of liked songs keeps saying the opposite, the knob gets the truth."""
+    answer: bool | None = None
+    for pause in LIKE_CHECK_PAUSES:
+        await asyncio.sleep(pause)
+        if not runtime.broker.heart_is_held(track_id, saved):
+            return  # Another like came after this one.
+        try:
+            answer = await client.track_is_saved(track_id)
+        except Exception as exc:
+            runtime.broker.mark_spotify_error(exc)
+            answer = None
+        if answer is saved:
+            return
+    if answer is not None and runtime.broker.heart_is_held(track_id, saved):
+        await runtime.broker.set_heart(track_id, answer, hold=False)
 
 
 def note_first_song(command: dict[str, Any], before: PlaybackSnapshot | None) -> None:
@@ -795,6 +900,9 @@ async def handle_skip(command_type: str, command: dict[str, Any], request_id: st
             handed_over = True
             # No word about a confirmation: this one gets none of its own.
             return metadata | {"confirmation_reason": "another_skip_follows"}
+        except SpotifyPaused:
+            # Spotify took it and may not be asked for a while. The next poll shows the song.
+            return metadata | {"confirmation_reason": "accepted_by_spotify"}
         result = result_of_check(checked.confirmed, checked.reason, checked.published, checked.seconds)
         return await finish_checked_command(command_type, request_id, result, True)
     except Exception as exc:

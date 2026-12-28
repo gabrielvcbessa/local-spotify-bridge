@@ -10,7 +10,7 @@ from typing import Any
 
 import httpx
 
-from .spotify import SpotifyAuthNotConfigured, SpotifyNotConfigured
+from .spotify import SpotifyAuthNotConfigured, SpotifyNotConfigured, SpotifyPaused
 
 
 SPOTIFY_BUSY = "spotify_busy"
@@ -69,6 +69,8 @@ def error_code_for_exception(exc: BaseException) -> str:
         return error_code_for_risks(readiness.get("risks"))
     if isinstance(exc, (SpotifyNotConfigured, SpotifyAuthNotConfigured)):
         return NEEDS_LOGIN
+    if isinstance(exc, SpotifyPaused):
+        return SPOTIFY_BUSY
     if isinstance(exc, httpx.HTTPStatusError):
         return _error_code_for_response(exc.response)
     if isinstance(exc, httpx.TransportError):

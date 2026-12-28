@@ -4,8 +4,8 @@ import json
 import logging
 import time
 from collections import OrderedDict, deque
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator, Sequence
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -52,6 +52,7 @@ def states_are_meaningfully_different(
         "is_playing",
         "item_id",
         "item_uri",
+        "item_saved",
         "title",
         "device_id",
         "device_is_active",
@@ -117,7 +118,33 @@ class _WaitingCommand:
     request_id: str | None
 
 
+@dataclass
+class _Settled:
+    """What a command changed, on which speaker, until no answer from before it can come any more."""
+
+    old: Any
+    new: Any
+    device_id: str | None
+    until: float
+
+
 SKIP_COMMANDS = ("next", "previous")
+LINE_FIELDS = ("next_track", "upcoming", "queue_known", "queue_left", "queue_codes")
+# What a command changes in the state. Only this can be older than the command in a late answer.
+FIELD_OF_COMMAND = {
+    "volume_set": "device_volume_percent",
+    "play": "is_playing",
+    "pause": "is_playing",
+    "play_pause": "is_playing",
+    "shuffle_set": "shuffle_state",
+    "repeat_set": "repeat_state",
+}
+# Spotify can still name the old value for a moment after it has named the new one.
+OLD_ANSWER_SECONDS = 3.0
+# The list of liked songs can be older than the player. Then the check of the like has long decided.
+OLD_HEART_SECONDS = 100.0
+# Somebody who asks for a fresh state waits this long for the end of a running command.
+LOOK_WAITS_SECONDS = 4.0
 # Longer than any check after a skip. Only a fault could leave the state held for that long.
 STATE_HELD_LIMIT_SECONDS = 40.0
 
@@ -153,7 +180,16 @@ class ConnectionBroker:
         self._running_command: _WaitingCommand | None = None
         self._command_arrived = asyncio.Event()
         self._state_held_until = 0.0
-        self.skip_generation = 0
+        # Goes up with every command, so that a look at the player can tell whether it is older than one.
+        self.command_generation = 0
+        self._commands_running = 0
+        self._settled: dict[str, _Settled] = {}
+        # The last state whose queue Spotify told, as it came.
+        self._line: PlaybackSnapshot | None = None
+        self._songs_left_behind: tuple[frozenset[str], float] = (frozenset(), 0.0)
+        # The last likes and unlikes by song: the new value, and until when only this one counts.
+        self._hearts: dict[str, tuple[bool, float]] = {}
+        self._clock = time.monotonic
         self._mqtt_command_generation = 0
         self._latest_volume_generation = 0
         self._version = 0
@@ -529,9 +565,153 @@ class ConnectionBroker:
         async with self._lock:
             self._websockets.discard(websocket)
 
+    @contextmanager
+    def command_runs(self) -> Iterator[None]:
+        """Around every command that changes the playback. Looks from before it do not count any more."""
+        self.command_generation += 1
+        self._commands_running += 1
+        try:
+            yield
+        finally:
+            self._commands_running -= 1
+
+    async def look(
+        self,
+        fetch: Callable[[], Awaitable[PlaybackSnapshot | None]],
+        *,
+        force: bool = False,
+        wait: bool = False,
+        own_command: bool = False,
+    ) -> bool:
+        """Ask for the state and publish it, unless a command ran meanwhile: its own check knows better.
+
+        `wait` is for somebody who asked for a fresh state: it comes after the command. `own_command` is for the
+        check that belongs to a command itself.
+        """
+        until = time.monotonic() + LOOK_WAITS_SECONDS
+        allowed = 1 if own_command else 0
+
+        def busy() -> bool:
+            return self._commands_running > allowed or (self.state_held and not own_command)
+
+        while True:
+            while wait and busy() and time.monotonic() < until:
+                await asyncio.sleep(0.05)
+            if busy():
+                return False
+            generation = self.command_generation
+            state = await fetch()
+            if generation == self.command_generation and not self._is_song_left_behind(state):
+                return await self.publish_if_changed(state, force=force)
+            if not wait or time.monotonic() >= until:
+                return False
+            await asyncio.sleep(0.05)
+
+    def command_begins(self, command_type: str) -> None:
+        """What an earlier command set does not hold against this one."""
+        self._settled.pop(FIELD_OF_COMMAND.get(command_type, ""), None)
+        if command_type not in FIELD_OF_COMMAND:
+            self._songs_left_behind = (frozenset(), 0.0)
+
+    def forget_settled(self) -> None:
+        self._settled.clear()
+        self._songs_left_behind = (frozenset(), 0.0)
+
+    def command_settled(self, command_type: str, before: PlaybackSnapshot | None, after: PlaybackSnapshot | None) -> None:
+        """The player has named the new value. For a moment the old one is only an old answer."""
+        field = FIELD_OF_COMMAND.get(command_type)
+        if field is None or before is None or after is None or before.device_id != after.device_id:
+            return
+        old, new = getattr(before, field), getattr(after, field)
+        if old != new:
+            self._settled[field] = _Settled(old, new, after.device_id, self._clock() + OLD_ANSWER_SECONDS)
+
+    async def set_heart(self, track_id: str, saved: bool, *, hold: bool = True) -> None:
+        """Show at once that this song is liked, or is not. With `hold`, an older answer does not change it back."""
+        now = self._clock()
+        self._hearts = {song: held for song, held in self._hearts.items() if now < held[1] and song != track_id}
+        if hold:
+            self._hearts[track_id] = (saved, now + OLD_HEART_SECONDS)
+        if self._line is not None and self._line.item_id == track_id:
+            self._line = self._line.model_copy(update={"item_saved": saved})
+        state = self.current_state
+        if state is not None and state.item_id == track_id and state.item_saved is not saved:
+            await self.amend({"item_saved": saved})
+
+    async def amend(self, update: dict[str, Any], *, force: bool = False) -> None:
+        """Publish the known state with something that is known better, without a look at the player."""
+        state = self.as_of_now()
+        if state is None:
+            return
+        self.current_state = state.model_copy(update=update)
+        self.current_state_at_monotonic = time.monotonic()
+        self._version += 1
+        await self.publish("playback.changed", self.current_state, force_mqtt=force)
+
+    def as_of_now(self) -> PlaybackSnapshot | None:
+        """The known state, with the place in the song where it is by now."""
+        state, since = self.current_state, self.current_state_at_monotonic
+        if state is None or since is None or not state.is_playing or state.progress_ms is None:
+            return state
+        progress = state.progress_ms + int((time.monotonic() - since) * 1000)
+        if state.duration_ms:
+            progress = max(state.progress_ms, min(progress, state.duration_ms))
+        return state.model_copy(update={"progress_ms": progress})
+
+    def heart_is_held(self, track_id: str, saved: bool) -> bool:
+        return track_id in self._hearts and self._hearts[track_id][0] is saved
+
+    def _heart_of(self, state: PlaybackSnapshot) -> bool | None:
+        held = self._hearts.get(state.item_id or "")
+        if held is not None and self._clock() < held[1]:
+            return held[0]
+        known = self.current_state
+        if state.item_saved is None and known is not None and state.item_id and known.item_id == state.item_id:
+            return known.item_saved  # The question failed. That is no reason to forget the answer.
+        return state.item_saved
+
+    def run_in_background(self, work: Awaitable[None]) -> None:
+        self._spawn(work)
+
+    def songs_left_behind(self, songs: Collection[str]) -> None:
+        self._songs_left_behind = (frozenset(songs), self._clock() + OLD_ANSWER_SECONDS)
+
+    def _is_song_left_behind(self, state: PlaybackSnapshot | None) -> bool:
+        songs, until = self._songs_left_behind
+        return state is not None and state.item_id in songs and self._clock() < until
+
+    def _without_old_values(self, state: PlaybackSnapshot) -> PlaybackSnapshot:
+        now = self._clock()
+        self._settled = {field: settled for field, settled in self._settled.items() if now < settled.until}
+        update = {
+            field: settled.new
+            for field, settled in self._settled.items()
+            if getattr(state, field) == settled.old and state.device_id == settled.device_id
+        }
+        heart = self._heart_of(state)
+        if heart is not state.item_saved:
+            update["item_saved"] = heart
+        return state.model_copy(update=update) if update else state
+
+    def with_known_line(self, state: PlaybackSnapshot) -> PlaybackSnapshot | None:
+        """The state with the queue and the heart of the last answer, when it is still the same song in the same order."""
+        if self._line is None or self._line_key(state) != self._line_key(self._line):
+            return None
+        line, current = self._line, self.current_state
+        saved = current.item_saved if current is not None and current.item_id == state.item_id else line.item_saved
+        return state.model_copy(update={field: getattr(line, field) for field in LINE_FIELDS} | {"item_saved": saved})
+
+    @staticmethod
+    def _line_key(state: PlaybackSnapshot) -> tuple[Any, ...]:
+        return (state.item_id or state.item_uri, playback_context(state)["uri"], state.shuffle_state, state.repeat_state)
+
     async def publish_if_changed(self, new_state: PlaybackSnapshot | None, *, force: bool = False) -> bool:
         self.mark_spotify_success()
         self.mark_playback_check_succeeded()
+        if new_state is not None:
+            new_state = self._without_old_values(new_state)
+            if new_state.queue_known:
+                self._line = new_state
         if self._playback_observer is not None:
             try:
                 self._playback_observer(new_state)
@@ -691,7 +871,7 @@ class ConnectionBroker:
         if completed is not self.current_state:
             self.current_state = completed
             self._version += 1
-            await self.publish("playback.changed", completed)
+            await self.publish("playback.changed", self.as_of_now())
 
     def mark_forward_transition_expected(self, ttl_seconds: float = 12.0) -> None:
         self._forward_transition_expected_until = time.monotonic() + ttl_seconds
@@ -731,7 +911,7 @@ class ConnectionBroker:
 
     async def publish_metadata_changed(self) -> None:
         self._version += 1
-        await self.publish("metadata.changed", self.current_state)
+        await self.publish("metadata.changed", self.as_of_now())
 
     def mark_spotify_success(self) -> None:
         self.last_poll_at = datetime.now(UTC).isoformat()
@@ -991,7 +1171,8 @@ class ConnectionBroker:
             self._waiting_commands.remove(command)
         self._running_command = command
         try:
-            yield
+            with self.command_runs():
+                yield
         finally:
             self._running_command = None
             self._mqtt_command_lock.release()
@@ -999,6 +1180,14 @@ class ConnectionBroker:
     @property
     def command_waits(self) -> bool:
         return bool(self._waiting_commands)
+
+    def newer_volume_waits(self) -> bool:
+        """Then nobody needs to know any more what became of the running one."""
+        running = self._running_command
+        return any(
+            command.type == "volume_set" and (running is None or command.request_id != running.request_id)
+            for command in self._waiting_commands
+        )
 
     def skip_waits(self) -> bool:
         """Whether the command after the running one is another skip, and not only the same one sent again."""
@@ -1021,7 +1210,6 @@ class ConnectionBroker:
     def hold_state(self) -> None:
         """From a skip until its check has ended, the regular polls would only show songs on the way."""
         self._state_held_until = time.monotonic() + STATE_HELD_LIMIT_SECONDS
-        self.skip_generation += 1
 
     def release_state(self) -> None:
         self._state_held_until = 0.0
@@ -1512,13 +1700,7 @@ class StatePoller(ActivityAwarePoller):
         self._init_waiting()
 
     async def poll_once(self) -> bool:
-        if self._broker.state_held:
-            return False
-        skips = self._broker.skip_generation
-        state = await self._fetch_state()
-        if skips != self._broker.skip_generation:
-            return False  # It may be from before the skip, whose own check knows better.
-        return await self._broker.publish_if_changed(state)
+        return await self._broker.look(self._fetch_state)
 
     async def _run(self) -> None:
         while not self._stopped.is_set():

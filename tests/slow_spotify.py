@@ -25,13 +25,15 @@ class SlowSpotify:
     def __init__(self, latency=0.03, late=0.0, songs=SONGS, plays=None, restarts=False, ends=(), repeat="off"):
         self.latency, self.late, self.songs = latency, late, songs
         self.asked, self.moves, self.failures = [], [(float("-inf"), 0)], {}
+        # Per path: what the player says by then, this many seconds late. Per setting: what it says instead for a while.
+        self.held_back, self.older = {}, {}
         # The edition that plays instead of the one in the queue.
         self.plays, self.queued = plays or {}, {}
         # Some speakers start the song again when it has played for more than three seconds.
         self.restarts = restarts
         # The places in `songs` where the playlist ends. The queue stops there, also when the playlist repeats.
         self.ends, self.repeat, self.shuffle = ends, repeat, False
-        self.volume = 30
+        self.volume, self.is_playing, self.saved = 30, True, False
         self.started = time.monotonic()
 
     async def answer(self, request):
@@ -43,7 +45,7 @@ class SlowSpotify:
             result = self.act(path, request)
         else:
             result = httpx.Response(response, json={})
-        await asyncio.sleep(self.latency / 2)
+        await asyncio.sleep(self.latency / 2 + (self.held_back.get(path) or [0]).pop(0))
         if response == "lost":
             raise httpx.ReadTimeout("lost", request=request)
         return result
@@ -67,6 +69,14 @@ class SlowSpotify:
         if path == "/me/player/volume":
             self.volume = int(request.url.params["volume_percent"])
             return httpx.Response(204)
+        if path in ("/me/player/pause", "/me/player/play"):
+            self.is_playing = path.endswith("play")
+            return httpx.Response(204)
+        if path == "/me/tracks":
+            self.saved = request.method == "PUT"
+            return httpx.Response(200)
+        if path == "/me/tracks/contains":
+            return httpx.Response(200, json=[self.older.get("saved", self.saved)])
         if path == "/me/player/devices":
             return httpx.Response(200, json={"devices": [DEVICE]})
         if path == "/me/player":
@@ -76,8 +86,8 @@ class SlowSpotify:
             # The first song was at 30 seconds when all began.
             progress = int((now - moved if moved > 0 else now - self.started + 30) * 1000)
             return httpx.Response(200, json={
-                "is_playing": True, "progress_ms": min(progress, 170_000), "item": self.playing(place),
-                "device": DEVICE | {"volume_percent": self.volume}, "shuffle_state": self.shuffle, "repeat_state": self.repeat,
+                "is_playing": self.older.get("is_playing", self.is_playing), "progress_ms": min(progress, 170_000), "item": self.playing(place),
+                "device": DEVICE | {"volume_percent": self.older.get("volume", self.volume)}, "shuffle_state": self.shuffle, "repeat_state": self.repeat,
                 "context": {"type": "playlist", "uri": LIST},
             })
         if path == "/me/player/queue":
@@ -159,6 +169,11 @@ class Bridge:
                 if not found or found[-1][1:] != state:
                     found.append((round(at - self.pressed, 2), *state))
         return found
+
+    def shown(self, field):
+        """Each different value of this field in the `control_state` messages."""
+        values = [(message | message["device"])[field] for _, topic, message in self.mqtt.sent if topic == "control_state"]
+        return [value for place, value in enumerate(values) if not place or value != values[place - 1]]
 
     def results(self, request_id=None):
         return [m for _, topic, m in self.mqtt.sent if topic == "command_result" and request_id in (None, m["request_id"])]

@@ -19,7 +19,7 @@ import httpx
 from . import device_targets, runtime
 from .models import PlaybackSnapshot
 from .play_history import is_track
-from .spotify import SpotifyClient
+from .spotify import SpotifyClient, SpotifyPaused
 
 
 # Spotify often names the old song for a second. These are the pauses before each question.
@@ -27,8 +27,6 @@ CHECK_PAUSES = (0.0, 0.3, 0.3, 0.3, 0.5, 0.5, 0.8, 0.8, 1.0)
 CHECK_LIMIT_SECONDS = 10.0
 # Another command, such as the volume, does not wait longer than this for a song that does not come.
 OTHERS_WAIT_SECONDS = 2.5
-# The regular poll looks every five seconds while music plays and the display is on.
-STATE_IS_FRESH_SECONDS = 10.0
 RESTARTED_MS = 1500
 
 T = TypeVar("T")
@@ -62,6 +60,11 @@ class Burst:
 
     def is_on_the_way(self, state: PlaybackSnapshot) -> bool:
         return any(is_track(track, state) for track in (self._line or [])[: len(self.steps) - 1])
+
+    def songs_before(self) -> set[str]:
+        """What a late answer can still name."""
+        line = [self.before.item_id, *(track["id"] for track in (self._line or [])[: len(self.steps) - 1])] if self.before else []
+        return {song for song in line if song}
 
     def _went_wrong_way(self, state: PlaybackSnapshot) -> bool:
         """The song before, after a "next" whose song nobody knew: rather an old answer than the end of the way."""
@@ -147,25 +150,6 @@ def end_burst() -> None:
     runtime.broker.release_state()
 
 
-def plays_on_target() -> bool:
-    """The last look at the player is new, and shows music on the stored speaker, in a state that takes commands."""
-    target = runtime.store.get_target_device()
-    state, seen_at = runtime.broker.current_state, runtime.broker.last_playback_check_monotonic
-    return bool(
-        target is not None
-        and target.device_id
-        and state is not None
-        and seen_at is not None
-        and time.monotonic() - seen_at <= STATE_IS_FRESH_SECONDS
-        and state.is_playing
-        and state.device_is_active
-        and state.device_id == target.device_id
-        and state.volume_control_supported
-        and state.device_volume_percent
-        and not (state.raw.get("device") or {}).get("is_restricted")
-    )
-
-
 async def send(client: SpotifyClient, burst: Burst, command_type: str, command: dict[str, Any]) -> None:
     """One request to Spotify. It is repeated only after the answer that there is no such player."""
 
@@ -186,7 +170,7 @@ async def send(client: SpotifyClient, burst: Burst, command_type: str, command: 
         await skip(explicit)
     elif burst.device_checked:
         await skip(burst.device_id)
-    elif plays_on_target():
+    elif device_targets.is_on_target(playing=True):
         try:
             await skip(None)  # Where the music plays, also when it has just moved.
         except httpx.HTTPStatusError as exc:
@@ -255,6 +239,9 @@ async def check(client: SpotifyClient, burst: Burst) -> Check:
         except Exception as exc:
             if isinstance(exc, AnotherSkipWaits):
                 raise
+            if isinstance(exc, SpotifyPaused):
+                tell_steps(burst)
+                raise
             broker.mark_spotify_error(exc)
             continue
         answered = True
@@ -276,6 +263,8 @@ async def check(client: SpotifyClient, burst: Burst) -> Check:
                     broker.mark_spotify_error(exc)
                 state.queue_known = False  # The song is worth more than what comes after it.
         tell_steps(burst)
+        if confirmed and identity(state) != identity(burst.before):
+            broker.songs_left_behind(burst.songs_before() - {identity(state)})
         published = await broker.publish_if_changed(state, force=True)
         if reason == "track_restarted" or (confirmed and identity(state) == identity(burst.before)):
             broker.clear_back_transition_expected()

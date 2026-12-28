@@ -27,7 +27,7 @@ async def get_state(
 ) -> dict[str, Any]:
     if refresh:
         try:
-            await state_broker.publish_if_changed(await client.current_playback())
+            await state_broker.look(client.current_playback, wait=True)
         except Exception as exc:
             raise runtime.translate_spotify_error(exc) from exc
     return {
@@ -108,7 +108,7 @@ async def get_knob_snapshot(
         swap = "lvgl"
     if refresh:
         try:
-            await state_broker.publish_if_changed(await client.current_playback())
+            await state_broker.look(client.current_playback, wait=True)
         except Exception as exc:
             raise runtime.translate_spotify_error(exc) from exc
     art_options = ArtOptions(size=art_size, swap=swap, variant=art_variant)
@@ -144,7 +144,7 @@ async def get_knob_snapshot(
     )
 
 
-@router.post("/v1/target", dependencies=[Depends(require_api_key)])
+@router.post("/v1/target", dependencies=[Depends(require_api_key), Depends(runtime.running_command)])
 async def set_target(
     command: TargetDeviceCommand,
     client: Annotated[SpotifyClient, Depends(runtime.spotify_client)] = runtime.spotify,
@@ -238,7 +238,7 @@ async def websocket_state(websocket: WebSocket) -> None:
         await runtime.broker.remove_websocket(websocket)
 
 
-@router.post("/v1/control/play", status_code=204, dependencies=[Depends(require_api_key)])
+@router.post("/v1/control/play", status_code=204, dependencies=[Depends(require_api_key), Depends(runtime.running_command)])
 async def play(command: PlaybackCommand, client: Annotated[SpotifyClient, Depends(runtime.spotify_client)]):
     body = command.model_dump(exclude_none=True, exclude={"device_id"})
     try:
@@ -257,7 +257,7 @@ async def play(command: PlaybackCommand, client: Annotated[SpotifyClient, Depend
         raise runtime.translate_spotify_error(exc) from exc
 
 
-@router.post("/v1/control/pause", status_code=204, dependencies=[Depends(require_api_key)])
+@router.post("/v1/control/pause", status_code=204, dependencies=[Depends(require_api_key), Depends(runtime.running_command)])
 async def pause(
     device_id: str | None = None,
     client: Annotated[SpotifyClient, Depends(runtime.spotify_client)] = runtime.spotify,
@@ -277,7 +277,7 @@ async def pause(
         raise runtime.translate_spotify_error(exc) from exc
 
 
-@router.post("/v1/control/next", status_code=204, dependencies=[Depends(require_api_key)])
+@router.post("/v1/control/next", status_code=204, dependencies=[Depends(require_api_key), Depends(runtime.running_command)])
 async def next_track(
     device_id: str | None = None,
     client: Annotated[SpotifyClient, Depends(runtime.spotify_client)] = runtime.spotify,
@@ -298,7 +298,7 @@ async def next_track(
         raise runtime.translate_spotify_error(exc) from exc
 
 
-@router.post("/v1/control/previous", status_code=204, dependencies=[Depends(require_api_key)])
+@router.post("/v1/control/previous", status_code=204, dependencies=[Depends(require_api_key), Depends(runtime.running_command)])
 async def previous_track(
     device_id: str | None = None,
     client: Annotated[SpotifyClient, Depends(runtime.spotify_client)] = runtime.spotify,
@@ -319,7 +319,7 @@ async def previous_track(
         raise runtime.translate_spotify_error(exc) from exc
 
 
-@router.post("/v1/control/transfer", status_code=204, dependencies=[Depends(require_api_key)])
+@router.post("/v1/control/transfer", status_code=204, dependencies=[Depends(require_api_key), Depends(runtime.running_command)])
 async def transfer_playback(
     command: TransferPlaybackCommand,
     client: Annotated[SpotifyClient, Depends(runtime.spotify_client)] = runtime.spotify,
@@ -355,7 +355,7 @@ async def transfer_playback(
         raise runtime.translate_spotify_error(exc) from exc
 
 
-@router.post("/v1/control/seek", status_code=204, dependencies=[Depends(require_api_key)])
+@router.post("/v1/control/seek", status_code=204, dependencies=[Depends(require_api_key), Depends(runtime.running_command)])
 async def seek(command: SeekCommand, client: Annotated[SpotifyClient, Depends(runtime.spotify_client)] = runtime.spotify):
     try:
         await client.seek(
@@ -370,7 +370,7 @@ async def seek(command: SeekCommand, client: Annotated[SpotifyClient, Depends(ru
         raise runtime.translate_spotify_error(exc) from exc
 
 
-@router.post("/v1/control/volume", status_code=204, dependencies=[Depends(require_api_key)])
+@router.post("/v1/control/volume", status_code=204, dependencies=[Depends(require_api_key), Depends(runtime.running_command)])
 async def set_volume(
     command: VolumeCommand,
     client: Annotated[SpotifyClient, Depends(runtime.spotify_client)] = runtime.spotify,

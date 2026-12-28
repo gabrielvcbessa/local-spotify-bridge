@@ -5,8 +5,10 @@ Other modules read these as `runtime.<name>`, so there is one place to replace t
 
 import json
 import logging
+import math
 import subprocess
 import time
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +24,7 @@ from .mqtt_contract import mqtt_backend_capabilities
 from .profiles import bridge_profile_registry
 from .speaker_suggestion import SpeakerSuggestion
 from .recent_playlists import RecentPlaylists
-from .spotify import SpotifyAuthNotConfigured, SpotifyClient, SpotifyNotConfigured
+from .spotify import SpotifyAuthNotConfigured, SpotifyClient, SpotifyNotConfigured, SpotifyPaused, limit_patience
 from .store import RuntimeStore
 from .telemetry import telemetry
 
@@ -59,6 +61,18 @@ def bridge_broker() -> ConnectionBroker:
     return broker
 
 
+# A pause that Spotify asks for may hold a command back this long. A later one would surprise whoever pressed.
+COMMAND_PATIENCE_SECONDS = 2.0
+
+
+async def running_command() -> AsyncIterator[None]:
+    """For the REST endpoints that change the playback: looks at the player from before them do not count."""
+    limit_patience(COMMAND_PATIENCE_SECONDS)
+    broker.forget_settled()
+    with broker.command_runs():
+        yield
+
+
 def runtime_store() -> RuntimeStore:
     return store
 
@@ -68,6 +82,8 @@ def translate_spotify_error(exc: Exception) -> HTTPException:
         return HTTPException(status_code=503, detail=str(exc))
     if isinstance(exc, SpotifyAuthNotConfigured):
         return HTTPException(status_code=503, detail=str(exc))
+    if isinstance(exc, SpotifyPaused):
+        return HTTPException(status_code=429, detail=str(exc), headers={"Retry-After": str(math.ceil(exc.seconds))})
     status_code = getattr(getattr(exc, "response", None), "status_code", 502)
     detail: Any = str(exc)
     try:

@@ -363,8 +363,8 @@ async def test_mqtt_devices_request_publishes_advertised_devices_library_page(mo
 async def test_mqtt_refresh_request_forces_observable_retained_state(monkeypatch):
     refreshes = []
 
-    async def fake_refresh_and_publish(_client, *, follow_up_delays=(), force_publish=False):
-        refreshes.append((tuple(follow_up_delays), force_publish))
+    async def fake_refresh_and_publish(_client, *, follow_up_delays=(), force_publish=False, wait=False):
+        refreshes.append((tuple(follow_up_delays), force_publish, wait))
         return True
 
     async def fake_publish_mqtt_status(*_args, **_kwargs):
@@ -375,7 +375,7 @@ async def test_mqtt_refresh_request_forces_observable_retained_state(monkeypatch
 
     result = await command_flow.handle_mqtt_request({"request_id": "refresh-1", "type": "refresh"})
 
-    assert refreshes == [((), True)]
+    assert refreshes == [((), True, True)]
     assert result == {"state_version": runtime.broker.version}
 
 
@@ -778,18 +778,11 @@ async def test_mqtt_save_track_uses_payload_track_uri_and_publishes_status(monke
     )
 
     assert client.calls == [("save_track", "track-1")]
-    assert refreshes == [runtime.settings.command_followup_refresh_delays_for("save_current_track")]
+    assert refreshes == []  # The answer of Spotify is enough; the check comes later.
     assert status_pulses[0] == ("save_current_track", "knob-like-1", True, None, {"phase": "pending"})
-    assert status_pulses[1] == (
-        "save_current_track",
-        "knob-like-1",
-        True,
-        None,
-        {"phase": "accepted", "playback_affecting": False},
-    )
-    assert status_pulses[2][0:4] == ("save_current_track", "knob-like-1", False, True)
-    assert status_pulses[2][4]["phase"] == "confirmed"
-    assert status_pulses[2][4]["track_saved"] is True
+    assert status_pulses[1][0:4] == ("save_current_track", "knob-like-1", False, True)
+    assert status_pulses[1][4]["phase"] == "confirmed"
+    assert status_pulses[1][4]["track_saved"] is True
 
 
 @pytest.mark.asyncio
@@ -815,18 +808,11 @@ async def test_mqtt_unsave_track_falls_back_to_current_state(monkeypatch):
         runtime.broker.current_state = None
 
     assert client.calls == [("remove_saved_track", "track-2")]
-    assert refreshes == [runtime.settings.command_followup_refresh_delays_for("unsave_current_track")]
+    assert refreshes == []  # The answer of Spotify is enough; the check comes later.
     assert status_pulses[0] == ("unsave_current_track", "knob-unlike-1", True, None, {"phase": "pending"})
-    assert status_pulses[1] == (
-        "unsave_current_track",
-        "knob-unlike-1",
-        True,
-        None,
-        {"phase": "accepted", "playback_affecting": False},
-    )
-    assert status_pulses[2][0:4] == ("unsave_current_track", "knob-unlike-1", False, True)
-    assert status_pulses[2][4]["phase"] == "confirmed"
-    assert status_pulses[2][4]["track_saved"] is False
+    assert status_pulses[1][0:4] == ("unsave_current_track", "knob-unlike-1", False, True)
+    assert status_pulses[1][4]["phase"] == "confirmed"
+    assert status_pulses[1][4]["track_saved"] is False
 
 
 @pytest.mark.asyncio
