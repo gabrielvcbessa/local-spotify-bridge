@@ -138,6 +138,7 @@ class Bridge:
         self.broker.set_mqtt_command_handler(command_flow.handle_mqtt_command)
         self.broker.set_mqtt_snapshot_factory(knob_state.mqtt_knob_snapshot)
         self.broker._mqtt_client = self.mqtt
+        monkeypatch.setattr(command_flow, "HOLD_SECONDS", 0.0)  # `press` waits for the look after a held volume.
         self.broker.last_mqtt_availability = {"online": True} | ({"display": "active"} if display else {})
 
     async def start(self):

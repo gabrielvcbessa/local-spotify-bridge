@@ -507,9 +507,15 @@ old, shows the stored speaker. The device list is asked only when it does not, o
 the player alone, and only the last answer is published. A newer volume ends the check of an older one, whose
 result then has `"confirmation_reason": "superseded_by_newer_volume"`.
 
+Spotify can accept a volume and name the old one for longer than the looks last. The result is then
+`"state_confirmed": true` with `"confirmation_reason": "accepted_not_seen_yet"`, and `state` shows the asked volume for
+up to 30 seconds instead of the old one. A third value or another speaker counts at once. If the old volume is still
+there at the end, `state` gets it without another result. A volume that moved and is at most 2 from the asked one is
+confirmed, because some speakers round; `state` has the value of the speaker.
+
 Like and unlike are done when Spotify has accepted them: `state`, then a result with `"state_confirmed": true`,
-`"confirmation_reason": "accepted_by_spotify"` and `track_saved`. The bridge asks after 5, 30 and
-90 seconds whether it arrived, because Spotify's list can deny an accepted like for a while, and takes the heart back
+`"confirmation_reason": "accepted_by_spotify"` and `track_saved`. The bridge asks after 2, 6 and
+15 seconds whether it arrived, because Spotify's list can deny an accepted like for a while, and takes the heart back
 in `state` if the last answer still says so. Until then no other answer changes it. An unlike takes every known id of
 the recording out of the list.
 

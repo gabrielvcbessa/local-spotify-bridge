@@ -12,6 +12,7 @@ from .clock import clock_payload
 from .editions import is_episode
 from .errors import FAILED, NOT_ALLOWED, SPOTIFY_BUSY, CommandRefused, DeviceNotSafeForControl, StartOutcomeUnclear, blames_device, error_envelope
 from .hearts import MOST_IDS
+from .late_volume import HOLD_SECONDS
 from .models import PlaybackSnapshot
 from .mqtt_commands import mqtt_command_policy, play_library_item_body, playback_body_from_mqtt
 from .play_history import playback_context
@@ -35,6 +36,7 @@ SEEN_IN_THE_PLAYER = {"play", "pause", "play_pause", "volume_set", "seek", "shuf
 LINE_STAYS = {"play", "pause", "play_pause", "volume_set", "seek"}
 # After the usual looks, for a slow speaker. A look is one small request.
 LAST_LOOKS = (1.4, 2.2)
+VOLUME_STEP = 2
 # When the list of liked songs is asked whether a like arrived. Spotify accepted it, and the list may be a little
 # behind, so only the last "no" counts.
 LIKE_CHECK_PAUSES = (2.0, 4.0, 9.0)
@@ -501,7 +503,17 @@ def command_state_convergence(
         expected_volume = command.get("volume_percent")
         if not isinstance(expected_volume, int) or after.device_volume_percent is None:
             return None, "volume_observation_unavailable"
-        return after.device_volume_percent == expected_volume, "volume_matches" if after.device_volume_percent == expected_volume else "volume_mismatch"
+        if after.device_volume_percent == expected_volume:
+            return True, "volume_matches"
+        # Some speakers have fewer steps, and name the one that they took.
+        rounded = (
+            abs(after.device_volume_percent - expected_volume) <= VOLUME_STEP
+            and before is not None
+            and before.device_id == after.device_id
+            and before.device_volume_percent not in (None, after.device_volume_percent)
+            and not runtime.broker.volume.is_old(after)
+        )
+        return rounded, "volume_matches" if rounded else "volume_mismatch"
 
     if command_type == "seek":
         expected_position = command.get("position_ms")
@@ -568,6 +580,8 @@ async def look_until_changed(
                 break
             # Spotify took the command and may not be asked for a while. The next poll tells more.
             await broker.amend(what_changes(command_type, command, expected_playing), force=True)
+            if command_type == "volume_set":
+                hold_volume()
             return result_of_check(True, "accepted_by_spotify", True, clock() - started_at)
         except Exception as exc:
             broker.mark_spotify_error(exc)
@@ -579,6 +593,13 @@ async def look_until_changed(
         confirmed = matches is not False
         if confirmed:
             break
+    if command_type == "volume_set" and state is not None:
+        if confirmed:
+            broker.volume.was_seen(state)
+        elif broker.volume.is_old(state):
+            # Spotify took it and only shows it late. That is no failure, so the asked volume stays for a while.
+            confirmed, reason = True, "accepted_not_seen_yet"
+            hold_volume()
     if answered and state is not None:
         known = broker.with_known_line(state) if command_type in LINE_STAYS else None
         if known is None:
@@ -591,6 +612,21 @@ async def look_until_changed(
             state = known
     published = answered and await broker.publish_if_changed(state, force=True)
     return result_of_check(confirmed and published, reason, published, clock() - started_at)
+
+
+def hold_volume() -> None:
+    """At the end of the hold one look decides, also when the regular ones are far apart by then."""
+    volume = runtime.broker.volume
+    volume.hold()
+    held = volume.held
+
+    async def look_again() -> None:
+        await asyncio.sleep(HOLD_SECONDS)
+        if volume.held is held:
+            background.poller.request_immediate_check()
+
+    if held is not None:
+        runtime.broker.run_in_background(look_again())
 
 
 async def refresh_until_command_converged(
@@ -719,7 +755,14 @@ async def carry_out(command: dict[str, Any]) -> dict[str, Any]:
                     command_metadata=result,
                 )
                 return result
-            await send(lambda device_id: runtime.spotify.set_volume(volume_percent, device_id))
+            if before_state is not None:
+                before_state.device_volume_percent = runtime.broker.volume.real(before_state)
+
+            async def set_volume(device_id: str | None) -> None:
+                await runtime.spotify.set_volume(volume_percent, device_id)
+                runtime.broker.volume.sent(volume_percent, device_id, before_state)
+
+            await send(set_volume)
         elif command_type == "seek":
             position_ms = command.get("position_ms")
             if not isinstance(position_ms, int) or position_ms < 0:
