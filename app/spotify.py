@@ -498,7 +498,9 @@ class SpotifyClient:
 
     async def ask_hearts(self, state: PlaybackSnapshot) -> bool | None:
         """Whether this song is liked. The same request asks about the songs near it."""
-        answers = await self.tracks_are_saved(self.hearts.worth_asking(state))
+        songs = self.hearts.worth_asking(state)
+        self.hearts.asked(songs)
+        answers = await self.tracks_are_saved(songs)
         if not answers or state.item_id not in answers:
             return None
         self.hearts.learn(answers)

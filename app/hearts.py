@@ -22,6 +22,8 @@ MOST_IDS = 50
 HOLD_SECONDS = 20.0
 # An answer about a song that was not near the playing one for this long is no answer any more.
 KEEP_SECONDS = 600.0
+# A song about which Spotify said nothing.
+ASK_AGAIN_SECONDS = 30.0
 
 
 class Hearts:
@@ -31,6 +33,8 @@ class Hearts:
         self._known: OrderedDict[str, tuple[bool, float]] = OrderedDict()
         # By id: what the knob asked for, and until when only that counts.
         self._held: dict[str, tuple[bool, float]] = {}
+        # By id: when Spotify was last asked, with or without an answer.
+        self._asked: dict[str, float] = {}
         self.other_ids: Callable[[str], Iterable[str]] = lambda _track_id: ()
         self.around: Callable[[], PlaybackSnapshot | None] = lambda: None
 
@@ -92,6 +96,16 @@ class Hearts:
         self._known.move_to_end(track_id)
         while len(self._known) > LIMIT:
             self._known.popitem(last=False)
+
+    def asked(self, track_ids: Iterable[str]) -> None:
+        now = self._clock()
+        self._asked = {song: at for song, at in self._asked.items() if now - at < ASK_AGAIN_SECONDS}
+        self._asked |= dict.fromkeys(track_ids, now)
+
+    def is_new(self, track_id: str) -> bool:
+        """Not known, and not just asked in vain. Spotify may have no answer about a song, for example a local file."""
+        at = self._asked.get(track_id)
+        return self.of(track_id) is None and (at is None or self._clock() - at >= ASK_AGAIN_SECONDS)
 
     def worth_asking(self, state: PlaybackSnapshot) -> list[str]:
         """The playing song first, then those near it, as far as they are known before the queue is."""

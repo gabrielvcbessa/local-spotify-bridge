@@ -159,3 +159,19 @@ async def test_a_refresh_request_sends_everything(monkeypatch):
     assert {"state", "control_state", "status", "scene"} <= set(topics(made))
     assert sorted(made.spotify.paths()) == sorted([PLAYER, QUEUE, HEART])
     assert runtime.broker is made.broker
+
+
+async def test_a_song_without_an_answer_is_not_asked_about_at_every_poll(monkeypatch):
+    """Spotify answers for the playing song only."""
+    made = await bridge(monkeypatch)
+    made.broker.hearts._known.clear()
+    made.broker.hearts._asked.clear()
+    real = made.spotify.act
+
+    def act(path, request):
+        return httpx.Response(200, json=[True]) if path == "/me/tracks/contains" else real(path, request)
+
+    made.spotify.act = act
+    for _ in range(5):
+        await made.poller.poll_once()
+    assert made.spotify.paths().count(HEART) == 1

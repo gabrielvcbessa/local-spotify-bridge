@@ -92,7 +92,7 @@ async def regular_look(client: SpotifyClient) -> PlaybackSnapshot | None:
         return await client.completed(state)
     # A song that just came near has never been asked about, and the next skips may lead to it.
     ask_hearts = is_due(known.heart_asked_at, HEART_FRESH_SECONDS, now) or any(
-        runtime.broker.hearts.of(song) is None for song in neighbours(runtime.broker.current_state)
+        runtime.broker.hearts.is_new(song) for song in neighbours(runtime.broker.current_state)
     )
     if is_due(known.queue_asked_at, QUEUE_FRESH_SECONDS, now):
         state.item_saved, state.heart_asked_at = known.item_saved, known.heart_asked_at
