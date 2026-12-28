@@ -8,6 +8,7 @@ from typing import Any
 from . import artwork, background, device_targets, runtime, scene
 from .config import REQUIRED_SPOTIFY_FEATURE_SCOPES
 from .context_cache import playback_context_parts, schedule_playlist_resolve
+from .hearts import neighbours
 from .knob import knob_snapshot
 from .knob_mqtt import stable_hash, status_payload
 from .models import PlaybackSnapshot
@@ -89,11 +90,9 @@ async def regular_look(client: SpotifyClient) -> PlaybackSnapshot | None:
     now = time.monotonic()
     if known is None:
         return await client.completed(state)
-    around = runtime.broker.current_state
-    beside = [track.get("id") for track in (around.next_track, around.previous_track) if track] if around is not None else []
-    # A song that just came near has never been asked about, and the next skip may lead to it.
+    # A song that just came near has never been asked about, and the next skips may lead to it.
     ask_hearts = is_due(known.heart_asked_at, HEART_FRESH_SECONDS, now) or any(
-        song and runtime.broker.hearts.of(song) is None for song in beside
+        runtime.broker.hearts.of(song) is None for song in neighbours(runtime.broker.current_state)
     )
     if is_due(known.queue_asked_at, QUEUE_FRESH_SECONDS, now):
         state.item_saved, state.heart_asked_at = known.item_saved, known.heart_asked_at

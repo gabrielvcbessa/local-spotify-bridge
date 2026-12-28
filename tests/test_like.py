@@ -139,6 +139,26 @@ async def test_several_likes_are_held_at_once(made, monkeypatch):
             task.cancel()
 
 
+async def test_the_likes_of_two_songs_are_held(made):
+    await made.broker.set_heart("first", True)
+    await made.broker.set_heart("second", True)
+    assert made.broker.hearts.is_held("first", True) and made.broker.hearts.is_held("second", True)
+    state = made.broker.current_state
+    for song in ("first", "second"):
+        await made.broker.publish_if_changed(state.model_copy(update={"item_id": song, "item_saved": False}))
+        assert made.broker.current_state.item_saved is True
+
+
+async def test_a_held_heart_wins_beside_the_playing_song_too(made):
+    """Spotify's list still denies the like. The next song and the one before keep it all the same."""
+    made.spotify.older["liked"] = set()
+    await made.broker.set_heart("b", True)
+    await made.poller.poll_once()
+    state = [message for _, topic, message in made.mqtt.sent if topic == "state"][-1]
+    assert (state["track"]["saved"], state["next_track"]["saved"]) == (False, True)
+    assert [track["saved"] for track in state["upcoming"]] == [False] * 3
+
+
 async def test_an_unlike_takes_every_id_of_the_recording_out(made):
     """The song was liked under the id of another album. The knob shows it as liked, so an unlike has to end that."""
     made.broker.editions.learn("a-live", {"id": "a", "title": "A"})
