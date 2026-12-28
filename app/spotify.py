@@ -19,7 +19,7 @@ from .models import CompactLibraryItem, CompactPage, PlaybackSnapshot
 from .play_history import HISTORY_LIMIT, is_same_song, older_tracks, track_preview_from_snapshot
 from .rate_limit import SpotifyRateLimiter
 from .store import RuntimeStore, TargetDevice
-from .telemetry import telemetry
+from .telemetry import running_command, telemetry
 
 
 
@@ -232,6 +232,10 @@ class SpotifyClient:
         started_at = perf_counter()
         response: httpx.Response | None = None
         error: str | None = None
+        cancelled = False
+        command = running_command.get() if method.upper() != "GET" else None
+        if command is not None:
+            command.request_sent()
         try:
             response = await self._http.request(
                 method,
@@ -249,9 +253,14 @@ class SpotifyClient:
                     response.raise_for_status()
                 if method.upper() != "GET":
                     return None
+            if command is not None:
+                command.request_accepted()
             if response.status_code == 204 or not response.content or not response.content.strip():
                 return None
             return response.json()
+        except asyncio.CancelledError:
+            cancelled = True  # A newer command made the question pointless. That is no failure of Spotify.
+            raise
         except Exception as exc:
             error = str(exc)
             raise
@@ -265,6 +274,7 @@ class SpotifyClient:
                 retry_after=response.headers.get("Retry-After") if response is not None else None,
                 error=error,
                 detail=response_preview(response),
+                cancelled=cancelled,
             )
 
     def _rate_limiter_for(self, group: str) -> SpotifyRateLimiter:

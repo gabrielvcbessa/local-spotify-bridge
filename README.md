@@ -353,6 +353,10 @@ from a dropped MQTT transport.
 debugging a button press that reached the bridge but took time to settle through Spotify Connect.
 Command results include whether a command was ignored, the reason, whether it was playback-affecting,
 and whether a state refresh/publish was forced.
+`/health.command_times` has the median and the 95th percentile of the last 200 commands of each type, in ms since the
+command arrived: `turn` (the commands before it were done), `sent` (the request left for Spotify), `answered` (first
+answer to the knob) and `confirmed` (the player showed the change). `spotify` is the time that Spotify took to accept
+it. Commands over REST are not timed.
 
 Useful tuning settings:
 
@@ -419,7 +423,7 @@ events are paginated and filtered by the selected period.
 The dashboard records two log streams:
 
 - `spotify_api_request`: actual Spotify Web API calls by method and endpoint, including status,
-  latency, errors, `Retry-After`, rate-limit wait time, and a capped response preview.
+  latency (mean, median, 95th percentile), errors, requests cancelled by the bridge itself, `Retry-After`, rate-limit wait time, and a capped response preview.
 - `mqtt_posting`: MQTT publish attempts by topic, including retained duplicate skips, payload size,
   QoS, retain flag, and a capped payload preview.
 

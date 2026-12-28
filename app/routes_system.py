@@ -10,7 +10,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from . import background, debug_page, device_targets, knob_state, runtime
 from .mqtt_contract import mqtt_protocol_payload
 from .security import SESSION_COOKIE, is_authorized, login, login_page, require_api_key
-from .telemetry import DEFAULT_PERIODS_SECONDS, telemetry
+from .telemetry import DEFAULT_PERIODS_SECONDS, command_times, telemetry
 
 
 router = APIRouter()
@@ -84,6 +84,7 @@ async def health() -> dict[str, Any]:
         "mqtt_availability": runtime.broker.last_mqtt_availability if runtime.settings.mqtt_enabled else None,
         "mqtt_availability_at": runtime.broker.last_mqtt_availability_at if runtime.settings.mqtt_enabled else None,
         "mqtt_commands": runtime.broker.mqtt_command_status() if runtime.settings.mqtt_enabled else None,
+        "command_times": command_times.summary(),
         "mqtt_retained": runtime.broker.retained_payload_status() if runtime.settings.mqtt_enabled else None,
     }
 

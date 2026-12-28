@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Iterable
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 import json
+from math import ceil
 import re
 from threading import Lock
-from time import time
+from time import monotonic, time
 from typing import Any
 
 
@@ -21,7 +24,8 @@ DEFAULT_PERIODS_SECONDS: dict[str, int] = {
 }
 
 
-COUNTED_AS = {"ok": "ok", "published": "ok", "skipped": "skipped"}
+COUNTED_AS = {"ok": "ok", "published": "ok", "skipped": "skipped", "cancelled": "cancelled"}
+COMMANDS_KEPT = 200  # Of each type.
 # A song or a list in the path would give every one of them a row of its own.
 ID_IN_PATH = re.compile(r"(?<=/)[0-9A-Za-z]{22}(?=/|$)")
 
@@ -73,8 +77,11 @@ class BridgeTelemetry:
         retry_after: str | None,
         error: str | None = None,
         detail: str | None = None,
+        cancelled: bool = False,
     ) -> None:
         status = "ok" if status_code is not None and 200 <= status_code < 400 and error is None else "error"
+        if cancelled:
+            status = "cancelled"
         self._append(
             TelemetryEvent(
                 ts=time(),
@@ -214,6 +221,74 @@ class BridgeTelemetry:
         return {label: done[label] for label in periods}
 
 
+def percentile(values: Iterable[float], share: float) -> float | None:
+    """The smallest value that at least this share of the values does not exceed."""
+    ordered = sorted(values)
+    return round(ordered[max(0, ceil(share * len(ordered)) - 1)], 2) if ordered else None
+
+
+class CommandClock:
+    """When a running command reached each step, in ms since it arrived."""
+
+    def __init__(self, command_type: Any, arrived_at: float) -> None:
+        self.type = str(command_type or "unknown")[:40]
+        self._arrived_at = arrived_at
+        self._sent_at: float | None = None
+        self.steps: dict[str, float] = {}
+
+    def note(self, step: str) -> None:
+        """Only the first time counts. A command can need several requests and get two answers."""
+        self.steps.setdefault(step, (monotonic() - self._arrived_at) * 1000)
+
+    def request_sent(self) -> None:
+        if self._sent_at is None:
+            self._sent_at = monotonic()
+            self.note("sent")
+
+    def request_accepted(self) -> None:
+        if self._sent_at is not None and "spotify" not in self.steps:
+            self.steps["spotify"] = (monotonic() - self._sent_at) * 1000
+
+
+running_command: ContextVar[CommandClock | None] = ContextVar("running_command_clock", default=None)
+
+
+def note_command_step(step: str) -> None:
+    clock = running_command.get()
+    if clock is not None:
+        clock.note(step)
+
+
+class CommandTimes:
+    """How long the last commands took, by type and step.
+
+    `turn`: until the commands before it were done. `sent`: until the first request that changes something left.
+    `spotify`: from there until Spotify accepted it. `answered`: until the first answer to the sender.
+    `confirmed`: until the player showed the change.
+    """
+
+    STEPS = ("turn", "sent", "spotify", "answered", "confirmed")
+
+    def __init__(self) -> None:
+        self._commands: dict[str, deque[dict[str, float]]] = {}
+
+    def add(self, clock: CommandClock) -> None:
+        if clock.type not in self._commands and len(self._commands) >= 40:
+            return
+        self._commands.setdefault(clock.type, deque(maxlen=COMMANDS_KEPT)).append(clock.steps)
+
+    def summary(self) -> dict[str, Any]:
+        answer: dict[str, Any] = {}
+        for command_type, commands in sorted(self._commands.items()):
+            row: dict[str, Any] = {"count": len(commands)}
+            for step in self.STEPS:
+                times = [steps[step] for steps in commands if step in steps]
+                if times:
+                    row[step] = {"count": len(times), "p50_ms": percentile(times, 0.5), "p95_ms": percentile(times, 0.95)}
+            answer[command_type] = row
+        return answer
+
+
 class _Totals:
     """Counts by type of request or topic. The events come with the newest one first."""
 
@@ -232,7 +307,7 @@ class _Totals:
         rows = {name: row.summary() for name, row in sorted(self._rows.items())}
         return {
             "total": self.count,
-            **{key: sum(row[key] for row in rows.values()) for key in ("ok", "errors", "skipped")},
+            **{key: sum(row[key] for row in rows.values()) for key in ("ok", "errors", "skipped", "cancelled")},
             "by_type": rows,
         }
 
@@ -240,19 +315,22 @@ class _Totals:
 class _Row:
     def __init__(self, newest: TelemetryEvent) -> None:
         self._newest = newest
-        self._counts = {"count": 0, "ok": 0, "errors": 0, "skipped": 0}
+        self._counts = {"count": 0, "ok": 0, "errors": 0, "skipped": 0, "cancelled": 0}
         self._latencies: list[float] = []
 
     def add(self, event: TelemetryEvent) -> None:
         self._counts["count"] += 1
         self._counts[COUNTED_AS.get(event.status, "errors")] += 1
-        if event.latency_ms is not None:
+        # The time of a cancelled request says how long somebody waited, not how long Spotify took.
+        if event.latency_ms is not None and event.status != "cancelled":
             self._latencies.append(event.latency_ms)
 
     def summary(self) -> dict[str, Any]:
         latencies = self._latencies
         return self._counts | {
             "avg_latency_ms": round(sum(latencies) / len(latencies), 2) if latencies else None,
+            "p50_latency_ms": percentile(latencies, 0.5),
+            "p95_latency_ms": percentile(latencies, 0.95),
             "last_at": datetime.fromtimestamp(self._newest.ts, UTC).isoformat(),
             "last_status": self._newest.status,
             "last_status_code": self._newest.status_code,
@@ -261,6 +339,7 @@ class _Row:
 
 
 telemetry = BridgeTelemetry()
+command_times = CommandTimes()
 
 
 def truncate_detail(value: Any, max_chars: int = 300) -> str | None:

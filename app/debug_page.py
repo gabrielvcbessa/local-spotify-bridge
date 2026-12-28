@@ -337,7 +337,7 @@ def debug_dashboard_html() -> str:
         <div>
           <h2>Spotify API Requests</h2>
           <table>
-            <thead><tr><th>Type</th><th>Count</th><th>OK</th><th>Errors</th><th>Avg ms</th><th>Last</th></tr></thead>
+            <thead><tr><th>Type</th><th>Count</th><th>OK</th><th>Errors</th><th>Avg / p50 / p95 ms</th><th>Last</th></tr></thead>
             <tbody id="spotifyRows"></tbody>
           </table>
         </div>
@@ -469,7 +469,7 @@ def debug_dashboard_html() -> str:
         tr.appendChild(cell(row.ok, row.ok ? "ok" : ""));
         if (kind === "spotify") {
           tr.appendChild(cell(row.errors, row.errors ? "error" : ""));
-          tr.appendChild(cell(row.avg_latency_ms));
+          tr.appendChild(cell([row.avg_latency_ms, row.p50_latency_ms, row.p95_latency_ms].map((ms) => ms == null ? "-" : Math.round(ms)).join(" / ")));
           tr.appendChild(cell(row.last_status_code || row.last_status || "-"));
         } else {
           tr.appendChild(cell(row.skipped, row.skipped ? "warn" : ""));

@@ -7,7 +7,7 @@ from collections import OrderedDict, deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
@@ -29,7 +29,7 @@ from .play_history import (
     playback_track_changed,
     track_preview_from_snapshot,
 )
-from .telemetry import telemetry
+from .telemetry import CommandClock, command_times, note_command_step, running_command, telemetry
 
 try:
     import paho.mqtt.client as mqtt
@@ -66,8 +66,8 @@ def states_are_meaningfully_different(
         "previous_track",
         "upcoming",
     )
-    for field in comparable_fields:
-        if getattr(previous, field) != getattr(current, field):
+    for name in comparable_fields:
+        if getattr(previous, name) != getattr(current, name):
             return True
 
     if previous.progress_ms is None or current.progress_ms is None:
@@ -118,6 +118,7 @@ class _CommandReply:
 class _WaitingCommand:
     type: str | None
     request_id: str | None
+    arrived_at: float = field(default_factory=time.monotonic)
 
 
 @dataclass
@@ -1141,11 +1142,12 @@ class ConnectionBroker:
             self._latest_volume_generation = generation
 
         reply = _CommandReply()
+        clock = CommandClock(summary.get("type"), received_at)
         early_answer = self._understands_early_answer(payload)
 
         async def run() -> None:
             _command_reply.set(reply)
-            async with self._command_turn(summary.get("type"), summary.get("request_id")):
+            async with self._command_turn(summary.get("type"), summary.get("request_id"), clock):
                 handler = self._mqtt_command_handler
                 if is_volume_command and generation != self._latest_volume_generation:
                     handler = superseded_volume_handler
@@ -1165,6 +1167,7 @@ class ConnectionBroker:
             # The knob is about to give up. The command goes on. The retained state shows its success, and a
             # late result its failure.
             reply.sent = True
+            clock.note("answered")
             await self._publish_unconfirmed_result(payload, reply, received_at)
         await work
 
@@ -1205,10 +1208,13 @@ class ConnectionBroker:
         reply = _command_reply.get()
         if reply is not None and reply.tell_accepted is not None and not reply.sent:
             reply.sent = True
+            note_command_step("answered")
             await reply.tell_accepted()
 
     @asynccontextmanager
-    async def _command_turn(self, command_type: str | None, request_id: str | None) -> AsyncIterator[None]:
+    async def _command_turn(
+        self, command_type: str | None, request_id: str | None, clock: CommandClock | None = None
+    ) -> AsyncIterator[None]:
         """One command at a time, in the order in which they came."""
         command = _WaitingCommand(command_type, request_id)
         self._waiting_commands.append(command)
@@ -1218,11 +1224,17 @@ class ConnectionBroker:
         finally:
             self._waiting_commands.remove(command)
         self._running_command = command
+        clock = clock or CommandClock(command_type, command.arrived_at)
+        clock.note("turn")
+        clock_token = running_command.set(clock)
         try:
             with self.command_runs():
                 yield
         finally:
             self._running_command = None
+            running_command.reset(clock_token)
+            if clock.steps.keys() & {"sent", "answered"}:
+                command_times.add(clock)
             self._mqtt_command_lock.release()
 
     @property
@@ -1324,6 +1336,8 @@ class ConnectionBroker:
                 response.update(result)
             else:
                 response["result"] = result
+            if label == "command" and response.get("state_confirmed") is True:
+                note_command_step("confirmed")
             if response.get("ok") is False and not isinstance(response.get("error_envelope"), dict):
                 response["error_envelope"] = error_envelope(
                     FAILED,
@@ -1364,6 +1378,8 @@ class ConnectionBroker:
             if not failed or not response.get("request_id"):
                 return
             response = response | {"late": True}
+        elif not response.get("idempotent_replay"):
+            note_command_step("answered")
         await self._publish_mqtt_rpc_response(result_topic, response)
 
     async def _publish_mqtt_rpc_response(self, result_topic: str, response: dict[str, Any]) -> None:
