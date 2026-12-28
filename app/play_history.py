@@ -285,8 +285,8 @@ def playback_track_changed(previous: PlaybackSnapshot | None, current: PlaybackS
 
 
 def track_preview_from_snapshot(state: PlaybackSnapshot) -> dict[str, Any] | None:
-    if not state.item_id and not state.item_uri and not state.title:
-        return None
+    if not state.item_id and not state.item_uri:
+        return None  # Its title says only what kind of thing plays, see `words_without_item`.
     context = playback_context(state)
     return {
         "id": state.item_id,

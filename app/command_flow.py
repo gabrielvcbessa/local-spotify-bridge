@@ -80,6 +80,8 @@ def track_id_from_command_or_state(command: dict[str, Any], state: PlaybackSnaps
         if parsed_track_id:
             return parsed_track_id
 
+    if state is not None and state.title:
+        raise CommandRefused("Only a song of Spotify can be in the liked songs.", NOT_ALLOWED)
     raise ValueError("track save command requires track_id, track_uri, or current track state.")
 
 

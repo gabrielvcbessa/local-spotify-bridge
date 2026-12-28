@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from time import perf_counter
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import unquote_plus, urlencode
 
 import httpx
 
@@ -390,6 +390,8 @@ class SpotifyClient:
         queue = payload.get("queue", []) if isinstance(payload, dict) else []
         playing = payload.get("currently_playing") if isinstance(payload, dict) else None
         fits = False
+        if state is not None and not state.item_id and not state.item_uri and isinstance(playing, dict) and playing.get("id"):
+            return None  # Nobody knows what plays, and this queue belongs to something else.
         if state is not None and state.item_id and isinstance(playing, dict) and playing.get("id"):
             # The queue can name another edition of the same song, with another id.
             song = {"uri": state.item_uri, "title": state.title, "artists": state.artists, "duration_ms": state.duration_ms}
@@ -737,6 +739,9 @@ def normalize_playback(payload: dict[str, Any]) -> PlaybackSnapshot:
     shown = shown_fields(item)
     album_art_id = spotify_image_id(shown["album_art_url"])
     device = payload.get("device") or {}
+    title = shown["title"]
+    if not title and payload.get("is_playing"):
+        title = name_in_local_uri(shown["uri"]) or words_without_item(payload.get("currently_playing_type"))
     if is_episode(shown):
         payload = payload | {"item": without_descriptions(item)}
 
@@ -746,7 +751,7 @@ def normalize_playback(payload: dict[str, Any]) -> PlaybackSnapshot:
         item_id=item.get("id"),
         item_uri=shown["uri"],
         item_type=item.get("type"),
-        title=shown["title"],
+        title=title,
         artists=shown["artists"],
         album=shown["album"],
         album_art_url=shown["album_art_url"],
@@ -764,6 +769,17 @@ def normalize_playback(payload: dict[str, Any]) -> PlaybackSnapshot:
         repeat_state=payload.get("repeat_state"),
         raw=payload,
     )
+
+
+def words_without_item(playing_type: Any) -> str:
+    """For something that plays and that Spotify does not name. The knob takes an empty title for silence."""
+    return {"ad": "Advertisement", "episode": "Podcast", "track": "Unknown song"}.get(playing_type, "Unknown audio")
+
+
+def name_in_local_uri(uri: str | None) -> str | None:
+    """A file of the user can come without a name, but its address has it: spotify:local:artist:album:title:seconds."""
+    parts = uri.split(":") if uri else []
+    return unquote_plus(parts[4]).strip() or None if len(parts) == 6 and parts[1] == "local" else None
 
 
 def without_descriptions(episode: dict[str, Any]) -> dict[str, Any]:

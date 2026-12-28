@@ -832,6 +832,8 @@ class ConnectionBroker:
         return state.model_copy(update={"next_track": line[0], "upcoming": line[1:]}) if line else state
 
     def _with_adjacent_tracks(self, state: PlaybackSnapshot) -> PlaybackSnapshot:
+        if not state.item_id and not state.item_uri:
+            return state  # The history belongs to the song before this. What came before that one is not "previous" here.
         update: dict[str, Any] = {}
         previous = self.editions.resolve(self._history.previous)
         if previous != state.previous_track:

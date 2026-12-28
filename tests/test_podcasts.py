@@ -3,7 +3,7 @@
 import httpx
 import pytest
 
-from app import knob_state
+from app import knob_state, skips
 from app.broker import StatePoller
 from app.context_starts import ContextStarts
 from app.cover_pictures import state_covers, upcoming_covers
@@ -121,6 +121,43 @@ async def test_the_pictures_are_made_for_episodes_all_the_same(make):
     assert [cover[0] for cover in upcoming_covers(made.broker.current_state)] == [image("episode D")]
 
 
+@pytest.mark.parametrize(
+    ("kind", "words"),
+    [("ad", "Advertisement"), ("episode", "Podcast"), ("track", "Unknown song"), ("unknown", "Unknown audio"), ("new", "Unknown audio")],
+)
+async def test_something_without_a_name_still_plays(make, kind, words):
+    made = await make("abcde")
+    await made.press("next")
+    made.spotify.nothing = kind
+    await made.poller.poll_once()
+    state, control = last(made), last(made, "control_state")
+    assert (state["is_playing"], control["playing"]) == (True, True)
+    assert state["track"]["title"] == control["title"] == words
+    assert (state["track"]["id"], state["track"]["artists"], state["art"]) == (None, [], None)
+    # The queue and the history belong to the song before it.
+    assert (state["next_track"], state["previous_track"], state["upcoming"]) == (None, None, [])
+    made.spotify.asked.clear()
+    await made.poller.poll_once()
+    assert asked_hearts(made) == []
+    made.spotify.nothing = None
+    await made.poller.poll_once()
+    state = last(made)
+    assert [state[place]["id"] for place in ("previous_track", "track", "next_track")] == ["a", "b", "c"]
+
+
+def test_nothing_that_is_paused_has_no_name():
+    state = normalize_playback({"is_playing": False, "item": None, "currently_playing_type": "unknown"})
+    assert (state.title, state.is_playing) == (None, False)
+
+
+def test_a_file_of_the_user_without_a_name_has_it_in_its_address():
+    uri = "spotify:local:Some+One:An+Album:My%20Own+Song:215"
+    state = normalize_playback({"is_playing": True, "item": {"type": "track", "id": None, "uri": uri, "name": ""}})
+    assert (state.title, state.item_uri) == ("My Own Song", uri)
+    bare = normalize_playback({"is_playing": True, "item": {"type": "track", "name": None}, "currently_playing_type": "track"})
+    assert bare.title == "Unknown song"
+
+
 async def test_spotify_is_never_asked_for_the_heart_of_an_episode(make):
     made = await make("aBcDe")
     for command in ("next", "next", "next", "previous"):
@@ -181,6 +218,15 @@ async def test_a_song_can_be_liked_while_an_episode_plays(make):
     assert made.spotify.liked == {"c"}
 
 
+async def test_a_like_of_an_advertisement_is_refused(make):
+    made = await make("abc")
+    made.spotify.nothing = "ad"
+    await made.poller.poll_once()
+    await made.press("save_current_track")
+    assert made.results()[-1]["error_envelope"]["code"] == "not_allowed"
+    assert made.spotify.liked == set()
+
+
 async def test_skips_go_over_songs_and_episodes(make):
     made = await make("aBcDe")
     seen = []
@@ -197,6 +243,33 @@ async def test_quick_skips_end_at_the_right_episode(make):
     await made.press("next", "next", "next")
     state = last(made)
     assert [state[place]["id"] for place in ("previous_track", "track", "next_track")] == ["c", "D", "e"]
+
+
+async def test_a_skip_looks_again_when_the_player_names_nothing_for_a_moment(make, monkeypatch):
+    monkeypatch.setattr(skips, "CHECK_PAUSES", (0.0, 0.01, 0.01, 0.01))
+    made = await make("abc")
+    real, looks = made.spotify.act, []
+
+    def act(path, request):
+        if path == "/me/player":
+            looks.append(path)
+            made.spotify.nothing = "unknown" if len(looks) == 1 else None
+        return real(path, request)
+
+    made.spotify.act = act
+    await made.press("next")
+    assert [message["track"]["title"] for _, topic, message in made.mqtt.sent if topic == "state"][1:] == ["Song b"]
+
+
+@pytest.mark.parametrize(("kind", "looks"), [("ad", 1), ("unknown", skips.NAMELESS_LOOKS)])
+async def test_a_skip_to_something_without_a_name_ends(make, monkeypatch, kind, looks):
+    monkeypatch.setattr(skips, "CHECK_PAUSES", (0.0, 0.01, 0.01, 0.01, 0.01))
+    made = await make("abc")
+    made.spotify.asked.clear()
+    made.spotify.nothing = kind
+    await made.press("next")
+    assert made.results()[-1]["ok"] is True
+    assert made.spotify.paths().count("/me/player") == looks
 
 
 def test_episodes_with_the_same_name_are_different_ones():
@@ -226,6 +299,14 @@ async def test_what_is_kept_over_a_restart_can_hold_episodes(make):
     await made.press("next")
     await settle(made)
     assert all(not song.isupper() for song in made.broker.editions.remember(0.0))
+
+
+def test_an_advertisement_is_not_the_first_song_of_a_list():
+    starts = ContextStarts()
+    starts.played(normalize_playback(
+        {"is_playing": True, "item": None, "currently_playing_type": "ad", "context": {"type": "playlist", "uri": LIST}}
+    ))
+    assert starts.songs(LIST) == []
 
 
 def test_the_list_of_a_playlist_names_its_episodes():

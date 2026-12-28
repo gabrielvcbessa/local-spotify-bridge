@@ -28,6 +28,8 @@ CHECK_LIMIT_SECONDS = 10.0
 # Another command, such as the volume, does not wait longer than this for a song that does not come.
 OTHERS_WAIT_SECONDS = 2.5
 RESTARTED_MS = 1500
+# Between two songs Spotify can say for a moment that something plays, but not what.
+NAMELESS_LOOKS = 3
 
 T = TypeVar("T")
 
@@ -119,6 +121,10 @@ _left: Burst | None = None
 
 def identity(state: PlaybackSnapshot | None) -> str | None:
     return None if state is None else state.item_id or state.item_uri
+
+
+def is_advertisement(state: PlaybackSnapshot) -> bool:
+    return state.raw.get("currently_playing_type") == "ad"
 
 
 def take_burst() -> Burst:
@@ -223,7 +229,7 @@ async def check(client: SpotifyClient, burst: Burst) -> Check:
         return max(0.0, started_at + CHECK_LIMIT_SECONDS - time.monotonic())
 
     state: PlaybackSnapshot | None = None
-    answered, confirmed, reason, last_seen = False, False, "state_not_refreshed", None
+    answered, confirmed, reason, last_seen, nameless = False, False, "state_not_refreshed", None, 0
     for pause in CHECK_PAUSES:
         if broker.skip_waits():
             raise AnotherSkipWaits
@@ -247,6 +253,9 @@ async def check(client: SpotifyClient, burst: Burst) -> Check:
         answered = True
         broker.mark_playback_check_succeeded()
         confirmed, reason = burst.judge(state, last_seen, asked_at)
+        if state is not None and state.is_playing and not identity(state) and not is_advertisement(state):
+            nameless += 1
+            confirmed = confirmed and nameless >= NAMELESS_LOOKS
         if confirmed:
             break
         last_seen = identity(state)

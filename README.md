@@ -823,6 +823,9 @@ An episode of a podcast has the same fields as a song: the name of the show is i
 out for a song beside the playing one, and `save_current_track` is refused with `not_allowed`. The `uri` tells an
 episode (`spotify:episode:...`) from a song.
 
+When something plays that Spotify does not name, `id` and `art` are `null`, and so are the songs before and after it.
+The title then says what kind of thing it is: `Advertisement`, `Podcast`, `Unknown song` or `Unknown audio`.
+
 `control_state` has `smart_shuffle`, `true` or `false`, next to `shuffle` when Spotify sends it. Spotify does not
 document this field and offers no way to set it. If `shuffle_set` does not change the player, the result says so.
 
