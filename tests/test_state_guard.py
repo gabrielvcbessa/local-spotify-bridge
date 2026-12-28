@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from app import broker, command_flow, knob_state, routes_playback, runtime
+from app import broker, command_flow, knob_state, routes_library, routes_playback, runtime
 from app.broker import StatePoller
 from slow_spotify import Bridge, SlowSpotify
 
@@ -105,9 +105,9 @@ async def test_a_late_look_of_a_rest_command_is_dropped_too(made):
 
 def test_every_rest_control_counts_as_a_command():
     changing = [
-        route for route in routes_playback.router.routes
-        if route.path.startswith("/v1/control/") or (route.path == "/v1/target" and "POST" in route.methods)
+        route for route in [*routes_playback.router.routes, *routes_library.router.routes]
+        if route.path.startswith("/v1/control/") or route.path == "/v1/knob/command" or (route.path == "/v1/target" and "POST" in route.methods)
     ]
-    assert len(changing) >= 8
+    assert len(changing) >= 9
     for route in changing:
         assert runtime.running_command in [dependency.call for dependency in route.dependant.dependencies], route.path

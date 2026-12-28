@@ -192,7 +192,7 @@ async def knob_request(command: dict[str, Any]) -> dict[str, Any]:
         raise runtime.translate_spotify_error(exc) from exc
 
 
-@router.post("/v1/knob/command", dependencies=[Depends(require_api_key)])
+@router.post("/v1/knob/command", dependencies=[Depends(require_api_key), Depends(runtime.running_command)])
 async def knob_command(command: dict[str, Any]) -> dict[str, Any]:
     try:
         return await command_flow.handle_mqtt_command(command)

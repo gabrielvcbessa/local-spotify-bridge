@@ -1259,6 +1259,10 @@ skip redraws when content has not changed.
 `library_playlists` applies `offset` and `limit` after the bridge has fetched and globally sorted the
 playlist index, preserving stable order between windows. Omitting `limit` retains the legacy full
 index response for older clients; advertised clients should honor `library_playlists_window_limit`.
+`library_playlists` and `library_root` are answered from memory after the first time. When the list is older
+than 30 seconds (the totals: 5 minutes), the bridge reads it again after the answer and sends it only if it
+changed. Firmware that reports its display but not `holds_lists` still gets a newly read list first.
+
 
 REST mirrors for debugging:
 

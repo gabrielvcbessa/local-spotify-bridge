@@ -1,5 +1,8 @@
 """Library and playlist payloads for the knob."""
 
+import asyncio
+import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -18,6 +21,9 @@ from .tidy_names import shown_names
 
 
 FIRST_WINDOW = 6
+# An answer from memory is followed by a new look at Spotify when it is older than this.
+PLAYLISTS_FRESH_SECONDS = 30.0
+TOTALS_FRESH_SECONDS = 300.0
 
 
 @dataclass
@@ -28,6 +34,12 @@ class ReadPlaylists:
     total: int = 0
     # What the knob last asked for from the start of the list. None is the whole list.
     window: int | None = FIRST_WINDOW
+    # On the monotonic clock. None before the first time.
+    read_at: float | None = None
+    # How many songs are liked, how many recent ones there are, and when that was asked.
+    totals: tuple[int | None, int | None] | None = None
+    totals_at: float = 0.0
+    renewing: set[str] = field(default_factory=set)
 
 
 # The order of all playlists, as last sent. It gives the playing one its number in the list.
@@ -36,10 +48,11 @@ read_playlists = ReadPlaylists()
 
 
 async def refresh_library_and_publish(client: SpotifyClient) -> None:
-    root_payload = await build_library_root_payload(client)
-    await runtime.broker.publish_mqtt_retained("library/root", root_payload)
-    playlists_payload = await build_full_playlists_payload(client, offset=0, limit=read_playlists.window)
-    await runtime.broker.publish_mqtt_retained("library/playlists", playlists_payload)
+    await fetch_all_playlists(client)
+    await fetch_totals(client)
+    await runtime.broker.publish_mqtt_retained("library/root", root_payload_now())
+    payload = playlists_payload(request_id=None, offset=0, limit=read_playlists.window)
+    await runtime.broker.publish_mqtt_retained("library/playlists", payload)
     await scene.publish_scene(runtime.broker.current_state)
     page_payload = await build_library_page_payload(
         client,
@@ -52,17 +65,70 @@ async def refresh_library_and_publish(client: SpotifyClient) -> None:
     await runtime.broker.publish_mqtt_retained("library/page", page_payload)
 
 
+def renew(what: str, work: Callable[[], Awaitable[None]]) -> None:
+    """In the background, and only once at a time. The answer from memory has gone out already."""
+    if what in read_playlists.renewing:
+        return
+    renewing = read_playlists.renewing
+    renewing.add(what)
+
+    async def run() -> None:
+        try:
+            await work()
+        except Exception as exc:
+            runtime.broker.mark_spotify_error(exc)
+        finally:
+            renewing.discard(what)
+
+    runtime.broker.run_in_background(run())
+
+
+async def renew_playlists(client: SpotifyClient) -> None:
+    old = read_playlists.items
+    await fetch_all_playlists(client)
+    if read_playlists.items != old:
+        payload = playlists_payload(request_id=None, offset=0, limit=read_playlists.window)
+        await runtime.broker.publish_mqtt_retained("library/playlists", payload)
+        await runtime.broker.publish_mqtt_retained("library/root", root_payload_now())
+        await scene.publish_scene(runtime.broker.current_state)
+
+
+async def renew_totals(client: SpotifyClient) -> None:
+    await fetch_totals(client)
+    await runtime.broker.publish_mqtt_retained("library/root", root_payload_now())
+
+
+async def fetch_totals(client: SpotifyClient) -> None:
+    saved, recent = await asyncio.gather(client.saved_tracks(limit=1, offset=0), client.recently_played_tracks(limit=1))
+    read_playlists.totals = (
+        saved.get("total") if isinstance(saved, dict) else None,
+        len(recent.get("items", [])) if isinstance(recent, dict) else None,
+    )
+    read_playlists.totals_at = time.monotonic()
+
+
 async def build_library_root_payload(client: SpotifyClient) -> dict[str, Any]:
-    playlists_payload = await client.playlists(limit=1, offset=0)
-    saved_payload = await client.saved_tracks(limit=1, offset=0)
-    recent_payload = await client.recently_played_tracks(limit=1)
-    devices = device_targets.cached_devices or []
+    """Only totals. After the first time they come from memory, and are renewed after the answer."""
+    if read_playlists.totals is None:
+        if read_playlists.read_at is None:
+            first, _ = await asyncio.gather(client.playlists(limit=1, offset=0), fetch_totals(client))
+            return root_payload_now(first.get("total") if isinstance(first, dict) else None)
+        await fetch_totals(client)
+    elif time.monotonic() - read_playlists.totals_at > TOTALS_FRESH_SECONDS:
+        renew("totals", lambda: renew_totals(client))
+    if read_playlists.read_at is None:
+        renew("playlists", lambda: renew_playlists(client))
+    return root_payload_now()
+
+
+def root_payload_now(playlist_total: int | None = None) -> dict[str, Any]:
+    saved_total, recent_total = read_playlists.totals or (None, None)
     return library_root_payload(
         version=runtime.broker.version,
-        playlist_total=playlists_payload.get("total") if isinstance(playlists_payload, dict) else None,
-        saved_total=saved_payload.get("total") if isinstance(saved_payload, dict) else None,
-        recent_total=len(recent_payload.get("items", [])) if isinstance(recent_payload, dict) else None,
-        device_total=len(devices),
+        playlist_total=read_playlists.total if read_playlists.read_at is not None else playlist_total,
+        saved_total=saved_total,
+        recent_total=recent_total,
+        device_total=len(device_targets.cached_devices or []),
     )
 
 
@@ -89,6 +155,7 @@ async def fetch_all_playlists(client: SpotifyClient) -> dict[str, Any]:
 
     read_playlists.items = sort_playlist_items(items)
     read_playlists.total = total if total is not None else len(items)
+    read_playlists.read_at = time.monotonic()
     return {
         "items": read_playlists.items,
         "limit": len(items),
@@ -174,7 +241,14 @@ async def build_full_playlists_payload(
     offset: int = 0,
     limit: int | None = None,
 ) -> dict[str, Any]:
-    await fetch_all_playlists(client)
+    """From memory after the first time. A list that is not quite new is read again after the answer.
+
+    Firmware for which rows must not move gets a new list first, as `may_change_order` tells.
+    """
+    if read_playlists.read_at is None or not may_change_order():
+        await fetch_all_playlists(client)
+    elif time.monotonic() - read_playlists.read_at > PLAYLISTS_FRESH_SECONDS:
+        renew("playlists", lambda: renew_playlists(client))
     return playlists_payload(request_id=request_id, offset=offset, limit=limit)
 
 
