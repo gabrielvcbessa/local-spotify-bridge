@@ -142,7 +142,7 @@ FIELD_OF_COMMAND = {
 # Spotify can still name the old value for a moment after it has named the new one.
 OLD_ANSWER_SECONDS = 3.0
 # The list of liked songs can be older than the player. Then the check of the like has long decided.
-OLD_HEART_SECONDS = 10.0
+OLD_HEART_SECONDS = 100.0
 # Somebody who asks for a fresh state waits this long for the end of a running command.
 LOOK_WAITS_SECONDS = 4.0
 # Longer than any check after a skip. Only a fault could leave the state held for that long.
@@ -187,8 +187,8 @@ class ConnectionBroker:
         # The last state whose queue Spotify told, as it came.
         self._line: PlaybackSnapshot | None = None
         self._songs_left_behind: tuple[frozenset[str], float] = (frozenset(), 0.0)
-        # The last like or unlike: the song, the new value, and until when only this one counts.
-        self._heart: tuple[str, bool, float] | None = None
+        # The last likes and unlikes by song: the new value, and until when only this one counts.
+        self._hearts: dict[str, tuple[bool, float]] = {}
         self._clock = time.monotonic
         self._mqtt_command_generation = 0
         self._latest_volume_generation = 0
@@ -628,7 +628,10 @@ class ConnectionBroker:
 
     async def set_heart(self, track_id: str, saved: bool, *, hold: bool = True) -> None:
         """Show at once that this song is liked, or is not. With `hold`, an older answer does not change it back."""
-        self._heart = (track_id, saved, self._clock() + OLD_HEART_SECONDS) if hold else None
+        now = self._clock()
+        self._hearts = {song: held for song, held in self._hearts.items() if now < held[1] and song != track_id}
+        if hold:
+            self._hearts[track_id] = (saved, now + OLD_HEART_SECONDS)
         if self._line is not None and self._line.item_id == track_id:
             self._line = self._line.model_copy(update={"item_saved": saved})
         state = self.current_state
@@ -656,11 +659,12 @@ class ConnectionBroker:
         return state.model_copy(update={"progress_ms": progress})
 
     def heart_is_held(self, track_id: str, saved: bool) -> bool:
-        return self._heart is not None and self._heart[:2] == (track_id, saved)
+        return track_id in self._hearts and self._hearts[track_id][0] is saved
 
     def _heart_of(self, state: PlaybackSnapshot) -> bool | None:
-        if self._heart is not None and self._heart[0] == state.item_id and self._clock() < self._heart[2]:
-            return self._heart[1]
+        held = self._hearts.get(state.item_id or "")
+        if held is not None and self._clock() < held[1]:
+            return held[0]
         known = self.current_state
         if state.item_saved is None and known is not None and state.item_id and known.item_id == state.item_id:
             return known.item_saved  # The question failed. That is no reason to forget the answer.

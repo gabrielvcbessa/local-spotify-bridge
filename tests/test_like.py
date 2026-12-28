@@ -107,3 +107,21 @@ async def test_a_like_does_not_turn_the_song_back(made):
     made.broker.current_state_at_monotonic -= 20
     await made.press(LIKE)
     assert made.shown("progress_ms")[0] >= before + 20_000
+
+
+def test_the_heart_is_held_until_the_last_check():
+    """Seen live: 16 seconds after an accepted like the list still said no."""
+    from app.broker import OLD_HEART_SECONDS
+
+    assert sum(command_flow.LIKE_CHECK_PAUSES) >= 60
+    assert OLD_HEART_SECONDS > sum(command_flow.LIKE_CHECK_PAUSES)
+
+
+async def test_the_likes_of_two_songs_are_held(made):
+    await made.broker.set_heart("first", True)
+    await made.broker.set_heart("second", True)
+    assert made.broker.heart_is_held("first", True) and made.broker.heart_is_held("second", True)
+    state = made.broker.current_state
+    for song in ("first", "second"):
+        await made.broker.publish_if_changed(state.model_copy(update={"item_id": song, "item_saved": False}))
+        assert made.broker.current_state.item_saved is True

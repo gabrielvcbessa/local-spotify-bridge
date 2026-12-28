@@ -34,7 +34,8 @@ LINE_STAYS = {"play", "pause", "play_pause", "volume_set", "seek"}
 # After the usual looks, for a slow speaker. A look is one small request.
 LAST_LOOKS = (1.4, 2.2)
 # When the list of liked songs is asked whether a like arrived. Twice, because it can be behind.
-LIKE_CHECK_PAUSES = (2.0, 4.0)
+# Spotify accepted the like, yet its list can deny it for well over 15 seconds. Only a late "no" counts.
+LIKE_CHECK_PAUSES = (5.0, 25.0, 60.0)
 
 
 def expected_playing_for_command(command_type: str, command: dict[str, Any] | None = None, *, currently_playing: bool | None = None) -> bool | None:
