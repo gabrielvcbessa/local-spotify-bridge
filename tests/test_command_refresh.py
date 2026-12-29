@@ -643,7 +643,7 @@ async def test_mqtt_fast_controls_use_command_follow_up_profiles(monkeypatch):
         status_pulses.append((command_type, command_request_id, command_pending, command_ok))
 
     monkeypatch.setattr(runtime, "spotify", client)
-    monkeypatch.setattr(device_targets, "command_device_id", fake_command_device_id)
+    monkeypatch.setattr(device_targets, "volume_device_id", fake_command_device_id)
     monkeypatch.setattr(knob_state, "refresh_and_publish", fake_refresh_and_publish)
     monkeypatch.setattr(knob_state, "publish_mqtt_status", fake_publish_mqtt_status)
 
@@ -889,7 +889,7 @@ async def test_rest_controls_use_command_specific_follow_up_profiles(monkeypatch
         status_pulses.append((command_type, command_request_id, command_metadata))
 
     monkeypatch.setattr(knob_state, "refresh_and_publish", fake_refresh_and_publish)
-    monkeypatch.setattr(device_targets, "command_device_id", fake_command_device_id)
+    monkeypatch.setattr(device_targets, "volume_device_id", fake_command_device_id)
     monkeypatch.setattr(knob_state, "publish_mqtt_status", fake_publish_mqtt_status)
 
     await routes_playback.play(PlaybackCommand(device_id="speaker-1"), client=client)
@@ -962,7 +962,7 @@ async def test_rest_seek_and_volume_publish_status_before_refresh(monkeypatch):
         events.append(("status", command_type, command_ok, command_metadata))
 
     monkeypatch.setattr(knob_state, "refresh_and_publish", fake_refresh_and_publish)
-    monkeypatch.setattr(device_targets, "command_device_id", fake_command_device_id)
+    monkeypatch.setattr(device_targets, "volume_device_id", fake_command_device_id)
     monkeypatch.setattr(knob_state, "publish_mqtt_status", fake_publish_mqtt_status)
 
     await routes_playback.seek(SeekCommand(position_ms=42000, device_id="speaker-1"), client=client)
@@ -1011,7 +1011,7 @@ async def test_rest_control_success_survives_refresh_failure(monkeypatch):
         status_pulses.append((command_type, command_request_id, command_pending, command_ok))
 
     monkeypatch.setattr(knob_state, "refresh_and_publish", fake_refresh_and_publish)
-    monkeypatch.setattr(device_targets, "command_device_id", fake_command_device_id)
+    monkeypatch.setattr(device_targets, "volume_device_id", fake_command_device_id)
     monkeypatch.setattr(knob_state, "publish_mqtt_status", fake_publish_mqtt_status)
 
     try:
@@ -1046,9 +1046,6 @@ async def test_rest_transfer_paths_use_transfer_follow_up_profile(monkeypatch):
         device_refreshes.append(_client)
         return {"items": []}
 
-    async def fake_resolve_target_device_id(*_args, **_kwargs):
-        return "speaker-1"
-
     async def fake_publish_mqtt_status(command_type=None, command_request_id=None, command_pending=None, command_ok=None, command_error=None, command_metadata=None):
         _ = (command_pending, command_ok)
         events.append(("status", command_type, command_request_id, command_metadata))
@@ -1057,7 +1054,6 @@ async def test_rest_transfer_paths_use_transfer_follow_up_profile(monkeypatch):
     monkeypatch.setattr(knob_state, "refresh_and_publish", fake_refresh_and_publish)
     monkeypatch.setattr(knob_state, "refresh_devices_and_publish", fake_refresh_devices_and_publish)
     monkeypatch.setattr(client, "spotify_configured", True, raising=False)
-    monkeypatch.setattr(client, "resolve_target_device_id", fake_resolve_target_device_id, raising=False)
     monkeypatch.setattr(runtime.store, "set_target_device", lambda target: (targets.append(target), events.append(("target", target))))
     monkeypatch.setattr(knob_state, "publish_mqtt_status", fake_publish_mqtt_status)
 

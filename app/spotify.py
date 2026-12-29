@@ -18,7 +18,7 @@ from .image_fetch import fetch_image
 from .models import CompactLibraryItem, CompactPage, PlaybackSnapshot
 from .play_history import HISTORY_LIMIT, is_same_song, older_tracks, track_preview_from_snapshot
 from .rate_limit import SpotifyRateLimiter
-from .store import RuntimeStore, TargetDevice
+from .store import RuntimeStore
 from .telemetry import running_command, telemetry
 
 
@@ -529,29 +529,6 @@ class SpotifyClient:
 
     async def devices(self) -> Any:
         return await self.request("GET", "/me/player/devices")
-
-    async def resolve_target_device_id(
-        self,
-        explicit_device_id: str | None = None,
-        target: TargetDevice | None = None,
-    ) -> str | None:
-        if explicit_device_id:
-            return explicit_device_id
-        if target is None:
-            return None
-
-        payload = await self.devices()
-        devices = payload.get("devices", []) if isinstance(payload, dict) else []
-        if target.device_id:
-            for device in devices:
-                if device.get("id") == target.device_id:
-                    return target.device_id
-        if target.device_name:
-            target_name = target.device_name.casefold()
-            for device in devices:
-                if str(device.get("name", "")).casefold() == target_name:
-                    return device.get("id")
-        return None
 
     async def playlists(self, limit: int = 50, offset: int = 0) -> Any:
         return await self.request("GET", "/me/playlists", params={"limit": limit, "offset": offset})

@@ -381,7 +381,7 @@ async def set_volume(
     client: Annotated[SpotifyClient, Depends(runtime.spotify_client)] = runtime.spotify,
 ):
     try:
-        device_id = await device_targets.command_device_id(client, command.device_id)
+        device_id = await device_targets.volume_device_id(client, command.device_id)
         await client.set_volume(command.volume_percent, device_id)
         await knob_state.publish_mqtt_status(command_type="volume_set", command_ok=True)
         await knob_state.publish_rest_command_refresh_status(client, "volume_set")
