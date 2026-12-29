@@ -111,6 +111,10 @@ class Settings(BaseSettings):
     debug_telemetry_max_events: int = Field(default=20000, alias="DEBUG_TELEMETRY_MAX_EVENTS")
     debug_telemetry_retention_seconds: int = Field(default=604800, alias="DEBUG_TELEMETRY_RETENTION_SECONDS")
 
+    # Zero days turns the journal off.
+    journal_days: float = Field(default=7.0, alias="JOURNAL_DAYS")
+    journal_max_bytes: int = Field(default=150 * 1024 * 1024, alias="JOURNAL_MAX_BYTES")
+
     mqtt_enabled: bool = Field(default=False, alias="MQTT_ENABLED")
     mqtt_host: str = Field(default="localhost", alias="MQTT_HOST")
     mqtt_port: int = Field(default=1883, alias="MQTT_PORT")

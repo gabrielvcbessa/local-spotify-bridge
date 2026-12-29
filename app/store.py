@@ -5,6 +5,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from .config import Settings
+from .journal import journal
 
 
 class TargetDevice(BaseModel):
@@ -57,6 +58,8 @@ class RuntimeStore:
 
     def set_target_device(self, target: TargetDevice | None) -> RuntimeState:
         state = self.load()
+        if state.target_device != target:
+            journal.record("chosen", speaker=target.model_dump() if target else "none", before=state.target_device.model_dump() if state.target_device else "none")
         state.target_device = target
         self.save(state)
         return state

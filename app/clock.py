@@ -1,7 +1,7 @@
 """The time of day for a device that has no clock of its own."""
 
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, tzinfo
 from functools import lru_cache
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -19,6 +19,11 @@ def _zone(name: str) -> ZoneInfo | None:
     except (KeyError, OSError, ValueError):  # KeyError: ZoneInfoNotFoundError
         logger.warning("TIME_ZONE %r is not known; the zone of the system is used", name)
         return None
+
+
+def local_zone(zone_name: str) -> tzinfo:
+    """An empty or unknown zone means the system's own."""
+    return _zone(zone_name.strip()) or datetime.now().astimezone().tzinfo or UTC
 
 
 def local_time(zone_name: str, now: datetime) -> datetime:

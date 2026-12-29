@@ -13,6 +13,7 @@ from . import (
     routes_playback,
     routes_system,
 )
+from .journal import HttpToJournal
 from .spotify import SpotifyAuthNotConfigured, SpotifyNotConfigured
 
 
@@ -22,6 +23,7 @@ app = FastAPI(
     version="0.1.0",
     lifespan=background.lifespan,
 )
+app.add_middleware(HttpToJournal)
 # The order matters: the first matching route answers.
 for routes in (
     routes_system,

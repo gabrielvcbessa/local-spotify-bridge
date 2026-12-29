@@ -19,6 +19,7 @@ from .context_starts import ContextStarts, starts_again, with_start
 from .editions import Editions, is_episode
 from .errors import FAILED, INVALID_PAYLOAD, error_code_for_exception, error_envelope, exception_envelope
 from .hearts import Hearts, neighbours
+from .journal import about, journal, readable
 from .late_volume import LateVolume
 from .models import PlaybackSnapshot, StateEnvelope
 from .play_history import (
@@ -39,6 +40,25 @@ except ImportError:  # pragma: no cover - dependency is present in package insta
 
 
 logger = logging.getLogger(__name__)
+SWITCHES = ("play", "pause")
+
+
+def knob_view(availability: dict[str, Any]) -> dict[str, Any]:
+    """Without what is different in every heartbeat."""
+    return {key: value for key, value in availability.items() if key not in ("uptime_ms", "reason")}
+
+
+def player_view(state: PlaybackSnapshot | None) -> dict[str, Any] | str:
+    """For the journal: what Spotify says, before the bridge corrects or holds anything."""
+    if state is None:
+        return "nothing plays"
+    context = playback_context(state)
+    return {
+        "playing": state.is_playing, "song": state.title, "song_id": state.item_id, "speaker": state.device_name,
+        "speaker_id": state.device_id, "speaker_active": state.device_is_active, "volume": state.device_volume_percent,
+        "volume_possible": state.volume_control_supported, "shuffle": state.shuffle_state, "smart_shuffle": state.smart_shuffle,
+        "repeat": state.repeat_state, "from": context["uri"],
+    }
 
 
 def states_are_meaningfully_different(
@@ -744,6 +764,7 @@ class ConnectionBroker:
         return (state.item_id or state.item_uri, playback_context(state)["uri"], state.shuffle_state, state.smart_shuffle, state.repeat_state)
 
     async def publish_if_changed(self, new_state: PlaybackSnapshot | None, *, force: bool = False) -> bool:
+        journal.changed("player", player_view(new_state))
         self.mark_spotify_success()
         self.mark_playback_check_succeeded()
         if new_state is not None:
@@ -961,6 +982,7 @@ class ConnectionBroker:
 
     def mark_spotify_error(self, exc: Exception) -> None:
         self.last_poll_at = datetime.now(UTC).isoformat()
+        journal.record("look_failed", problem=True, error=str(exc), type=type(exc).__name__)
         self.last_spotify_error = str(exc)
         code = error_code_for_exception(exc)
         # Here a parsing problem means an unusable Spotify answer, not a bad client payload.
@@ -1046,6 +1068,7 @@ class ConnectionBroker:
         }
 
     def _on_mqtt_connect(self, client, _, __, reason_code, ___) -> None:
+        journal.record("mqtt", problem=reason_code != 0, link="up" if reason_code == 0 else "refused", reason=str(reason_code))
         if reason_code != 0:
             self.mqtt_connected = False
             self.last_mqtt_disconnect_reason = f"connect_failed:{reason_code}"
@@ -1085,6 +1108,7 @@ class ConnectionBroker:
         task.add_done_callback(self._background_tasks.discard)
 
     def _on_mqtt_disconnect(self, _client, _userdata, _disconnect_flags, reason_code, _properties) -> None:
+        journal.record("mqtt", problem=True, link="down", reason=str(reason_code))
         self.mqtt_connected = False
         self.last_mqtt_disconnect_at = datetime.now(UTC).isoformat()
         self.last_mqtt_disconnect_monotonic = time.monotonic()
@@ -1122,12 +1146,14 @@ class ConnectionBroker:
                 self.last_mqtt_availability = availability if isinstance(availability, dict) else {"value": availability}
             except json.JSONDecodeError:
                 self.last_mqtt_availability = {"value": payload}
+            journal.changed("knob", knob_view(self.last_mqtt_availability))
             self.last_mqtt_availability_at = datetime.now(UTC).isoformat()
             self._knob_used_since_availability = False
             self.mark_mqtt_activity(source="availability", payload=self.last_mqtt_availability)
             self._report_display_change(previous_display)
             return
         if topic == self.mqtt_topic("request"):
+            journal.record("asked", message=readable(payload))
             summary = mqtt_activity_payload_summary(payload)
             self.mark_mqtt_activity(source="request", payload=summary)
             if not is_background_request(summary):
@@ -1140,6 +1166,8 @@ class ConnectionBroker:
 
         received_at = time.monotonic() if received_at is None else received_at
         summary = mqtt_activity_payload_summary(payload)
+        about.set(summary.get("request_id"))  # Each message has a task, and so a context, of its own.
+        journal.record("pressed", message=readable(payload), knob_shows=self._version)
         self.mark_mqtt_activity(source="command", payload=summary)
         self._knob_used_since_availability = True
         self._report_display_change(previous_display)
@@ -1159,6 +1187,8 @@ class ConnectionBroker:
                 handler = self._mqtt_command_handler
                 if is_volume_command and generation != self._latest_volume_generation:
                     handler = superseded_volume_handler
+                elif is_bare_switch(payload) and self.newer_switch_waits():
+                    handler = superseded_switch_handler
                 await self._handle_mqtt_rpc(
                     payload, handler, self.mqtt_topic("command_result"), "command", reply=reply
                 )
@@ -1232,6 +1262,7 @@ class ConnectionBroker:
         finally:
             self._waiting_commands.remove(command)
         self._running_command = command
+        about_token = about.set(request_id or about.get())
         clock = clock or CommandClock(command_type, command.arrived_at)
         clock.note("turn")
         clock_token = running_command.set(clock)
@@ -1241,6 +1272,8 @@ class ConnectionBroker:
         finally:
             self._running_command = None
             running_command.reset(clock_token)
+            journal.record("timing", command=clock.type, **{f"{step}_ms": round(ms) for step, ms in clock.steps.items()})
+            about.reset(about_token)
             if clock.steps.keys() & {"sent", "answered"}:
                 command_times.add(clock)
             self._mqtt_command_lock.release()
@@ -1254,6 +1287,14 @@ class ConnectionBroker:
         running = self._running_command
         return any(
             command.type == "volume_set" and (running is None or command.request_id != running.request_id)
+            for command in self._waiting_commands
+        )
+
+    def newer_switch_waits(self) -> bool:
+        """A later "play" or "pause" is in line. Whatever the running one does, that one decides."""
+        running = self._running_command
+        return any(
+            command.type in SWITCHES and (running is None or command.request_id != running.request_id)
             for command in self._waiting_commands
         )
 
@@ -1354,6 +1395,7 @@ class ConnectionBroker:
                     source=f"mqtt_{label}",
                 )
         except Exception as exc:
+            journal.failure("failed", exc, message=message)
             response = {"ok": False, "error": str(exc), "error_envelope": exception_envelope(exc, source=f"mqtt_{label}")}
             if message is not None:
                 response["request_id"] = message.get("request_id")
@@ -1586,6 +1628,16 @@ def mqtt_payload_type(payload: str) -> str | None:
         return None
     message_type = message.get("type")
     return message_type if isinstance(message_type, str) else None
+
+
+def is_bare_switch(payload: str) -> bool:
+    """A "play" or "pause" that says nothing else, such as what to play or where."""
+    message = readable(payload)
+    return isinstance(message, dict) and message.get("type") in SWITCHES and not message.keys() - {"type", "request_id"}
+
+
+async def superseded_switch_handler(_: dict[str, Any]) -> dict[str, Any]:
+    return await superseded_volume_handler(_) | {"reason": "superseded_by_newer_switch"}
 
 
 async def superseded_volume_handler(_: dict[str, Any]) -> dict[str, Any]:

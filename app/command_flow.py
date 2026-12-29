@@ -7,7 +7,7 @@ from typing import Any
 import httpx
 
 from . import background, device_targets, knob_state, library_payloads, runtime, scene, skips
-from .broker import FIELD_OF_COMMAND, SKIP_COMMANDS
+from .broker import FIELD_OF_COMMAND, SKIP_COMMANDS, SWITCHES
 from .clock import clock_payload
 from .editions import is_episode
 from .errors import FAILED, NOT_ALLOWED, SPOTIFY_BUSY, CommandRefused, DeviceNotSafeForControl, StartOutcomeUnclear, blames_device, error_envelope
@@ -574,6 +574,8 @@ async def look_until_changed(
             await asyncio.sleep(pause - (clock() - started_at))
         if command_type == "volume_set" and broker.newer_volume_waits():
             return result_of_check(True, "superseded_by_newer_volume", False, clock() - started_at)
+        if command_type in SWITCHES and broker.newer_switch_waits():
+            return result_of_check(True, "superseded_by_newer_switch", False, clock() - started_at)
         try:
             state = await client.playback_state()
         except SpotifyPaused:

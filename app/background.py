@@ -5,6 +5,7 @@ import logging
 import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI
@@ -13,6 +14,7 @@ from . import artwork, command_flow, device_targets, knob_state, library_payload
 from .broker import PeriodicPoller, StatePoller
 from .freshness import FreshnessPublisher
 from .home_assistant import HomeAssistantDiscovery
+from .journal import WarningsToJournal, journal
 from .security import warn_if_open
 from .watchdog import Watchdog
 
@@ -148,8 +150,29 @@ def problem_that_a_restart_solves() -> str | None:
 watchdog = Watchdog(problem_that_a_restart_solves)
 
 
+LOGGERS = ("app", "uvicorn.error")
+warnings_to_journal = WarningsToJournal(logging.WARNING)
+
+
+def start_journal() -> None:
+    settings = runtime.settings
+    journal.start(Path(settings.data_path).with_name("journal"), days=settings.journal_days, most_bytes=settings.journal_max_bytes)
+    for name in LOGGERS:
+        logging.getLogger(name).addHandler(warnings_to_journal)
+    target = runtime.store.get_target_device()
+    journal.record("started", build=runtime.bridge_build_info()["commit"], chosen=target.model_dump() if target else None)
+
+
+def stop_journal() -> None:
+    journal.record("stopped")
+    for name in LOGGERS:
+        logging.getLogger(name).removeHandler(warnings_to_journal)
+    journal.stop()
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    start_journal()
     runtime.broker.set_mqtt_snapshot_factory(knob_state.mqtt_knob_snapshot)
     runtime.broker.set_mqtt_config_factory(knob_state.mqtt_knob_config)
     runtime.broker.set_mqtt_command_handler(command_flow.handle_mqtt_command)
@@ -185,6 +208,7 @@ async def lifespan(_: FastAPI):
     await runtime.cover_pictures.stop()
     await runtime.broker.stop()
     await runtime.spotify.close()
+    stop_journal()
 
 
 async def run_announcements() -> None:
