@@ -56,12 +56,19 @@ async def test_a_short_pause_is_waited_for(made):
     assert made.results()[-1]["ok"] is True
 
 
-async def test_a_device_check_does_not_hold_a_command_back(made):
+async def test_the_device_list_does_not_hold_a_command_back(made):
     made.broker.last_playback_check_monotonic -= 60
     pause(made, "devices", 8)
     await made.press("pause")
+    assert made.results()[-1]["ok"] is True
+
+
+async def test_nor_when_the_speaker_has_to_be_looked_for(made):
+    pause(made, "devices", 8)
+    made.spotify.failures["/me/player/pause"] = [404]
+    await made.press("pause")
     assert made.results()[-1]["error_envelope"]["code"] == "spotify_busy"
-    assert made.spotify.paths() == []
+    assert made.spotify.paths() == ["/me/player/pause"]
 
 
 @pytest.mark.parametrize(

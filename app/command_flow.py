@@ -159,8 +159,9 @@ async def start_source(
 ) -> None:
     """Start a playlist, album or track, on another speaker when the command asks for it."""
     if not starts_on_other_device(command):
-        device_id = await device_targets.verified_live_control_device_id(client, command.get("device_id"), command_type=command_type)
-        await client.play(body=body, device_id=device_id)
+        await device_targets.send_to_player(
+            client, command_type, command.get("device_id"), lambda device_id: client.play(body=body, device_id=device_id)
+        )
         return
 
     device_id = device_targets.explicit_device_id(command.get("device_id"))
@@ -709,7 +710,7 @@ async def carry_out(command: dict[str, Any]) -> dict[str, Any]:
     )
 
     async def send(to_device: Callable[[str | None], Awaitable[None]]) -> None:
-        await device_targets.send_to_target(runtime.spotify, command_type, command, to_device)
+        await device_targets.send_to_player(runtime.spotify, command_type, command.get("device_id"), to_device)
 
     try:
         if command_type == "play_pause":

@@ -93,17 +93,13 @@ async def test_a_speaker_that_is_gone_gets_its_true_error(made, monkeypatch, com
     assert (result["ok"], result["error_envelope"]["code"]) == (False, "device_gone")
 
 
-@pytest.mark.parametrize("change", [{"device_id": "other"}, {"device_is_active": False}])
-async def test_the_device_list_is_asked_when_the_music_is_elsewhere(made, change):
+@pytest.mark.parametrize("change", [{"device_id": "other"}, {"device_is_active": False}, {"device_volume_percent": 0}])
+@pytest.mark.parametrize("command", [volume(40), "pause"])
+async def test_what_the_last_look_showed_makes_no_detour(made, change, command):
     made.broker.current_state = made.broker.current_state.model_copy(update=change)
-    await made.press("pause")
-    assert made.spotify.paths()[:2] == [DEVICES, PAUSE]
-
-
-async def test_an_old_look_is_no_proof_of_the_speaker(made):
     made.broker.last_playback_check_monotonic -= 60
-    await made.press(volume(40))
-    assert made.spotify.paths()[:2] == [DEVICES, VOLUME]
+    await made.press(command)
+    assert DEVICES not in made.spotify.paths()
 
 
 async def test_a_muted_speaker_can_be_turned_up_at_once(made, monkeypatch):
