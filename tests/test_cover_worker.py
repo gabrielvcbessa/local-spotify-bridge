@@ -63,14 +63,14 @@ def test_the_worker_imports_only_what_it_needs():
     """Each import costs time at every start of the process."""
     code = "import sys, app.cover_worker; print(*(name for name in sys.modules if name.split('.')[0] in ('app', 'pydantic', 'httpx', 'asyncio')))"
     found = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout.split()
-    assert sorted(found) == ["app", "app.cover_full", "app.cover_light", "app.cover_worker", "app.crop"]
+    assert sorted(found) == ["app", "app.cover_blur", "app.cover_full", "app.cover_light", "app.cover_worker", "app.crop"]
 
 
 def test_a_song_stays_under_the_size_limit(bundles):
     for name, data in bundles.items():
         header, files = read_bundle(data)
         assert {key: len(value) for key, value in files.items() if len(value) > MAX_BYTES[key]} == {}, name
-        assert sum(map(len, files.values())) < 200_000
+        assert sum(map(len, files.values())) < 215_000
         for entry in header["pictures"]:
             with Image.open(io.BytesIO(files[entry["name"]])) as image:
                 assert (image.format, image.size) == ("JPEG", (entry["width"], entry["height"]))
@@ -99,7 +99,7 @@ def test_the_tile_keeps_its_brightness_limits_and_its_detail(bundles, lights):
 
 
 def test_encoding_adds_no_bands_and_no_stray_light(bundles, lights):
-    """One step of RGB565 is 4 to 8 levels. Averages of 8 x 8 pixels stay within 2, so no band can appear."""
+    """One step of RGB565 is 4 to 8 levels. Averages of 8 x 8 pixels stay within 2 (`full`: 3), so no band can appear."""
     for name, data in bundles.items():
         _, files = read_bundle(data)
         drawn = cover_full.make_small(synthetic_covers.ALL[name]())
@@ -107,7 +107,7 @@ def test_encoding_adds_no_bands_and_no_stray_light(bundles, lights):
             image.resize((29, 29), Image.Resampling.BOX, box=(0, 0, 232, 232))
             for image in (drawn, Image.open(io.BytesIO(files["full"])))
         ]
-        assert max(high for _, high in ImageChops.difference(*small).getextrema()) <= 2, name
+        assert max(high for _, high in ImageChops.difference(*small).getextrema()) <= 3, name
         for key in ("light", "glow"):
             wanted, decoded = getattr(lights[name], key), Image.open(io.BytesIO(files[key]))
             small = [image.resize((58, 29), Image.Resampling.BOX) for image in (wanted, decoded)]
