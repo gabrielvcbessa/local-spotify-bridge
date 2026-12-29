@@ -37,10 +37,10 @@ HELD_LUMINANCE = 0.24
 # never loses chroma resolution or much quality: it is dark and smooth, so blocks would show as bands.
 COVER_STEPS = ((90, 0), (88, 2), (82, 2), (74, 2), (60, 2), (40, 2))
 LIGHT_STEPS = ((98, 0), (95, 0), (92, 0))
-GLOW_STEPS = ((95, 0),)
+GLOW_STEPS = LIGHT_STEPS  # The same picture, for a device that asks for the glow alone.
 TILE_STEPS = ((95, 0), (90, 0), (80, 0), (70, 2), (40, 2))
 FULL_STEPS = ((95, 0), (92, 0), (88, 0))
-MAX_BYTES = {"cover": 85_000, "held": 45_000, "light": 35_000, "glow": 14_000, "tile": 20_000, "full": 14_000}
+MAX_BYTES = {"cover": 85_000, "held": 45_000, "light": 35_000, "glow": 35_000, "tile": 20_000, "full": 18_000}
 
 
 class BadBundle(ValueError):
@@ -220,6 +220,7 @@ def serve(requests: BinaryIO, answers: BinaryIO) -> None:
 
     Image.preinit()
     cover_full.warm_up()
+    cover_light.warm_up()
     while line := requests.readline():
         request = json.loads(line)
         raw = requests.read(request["bytes"])

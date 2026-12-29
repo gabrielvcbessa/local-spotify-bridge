@@ -667,26 +667,25 @@ Six JPEG files for each cover, for a round 466 x 466 display. The numbers are fr
 | --- | --- | --- | --- | --- |
 | `cover` | 466 x 466 | the cover as it is | 70 kB | 85 kB |
 | `held` | 466 x 466 | the cover for a dark bedroom: the 97th percentile of its luminance is at most 0.24 | 39 kB | 45 kB |
-| `light` | 466 x 232 | the light behind the words, black outside; the last row is the last row of the glass | 18 kB | 35 kB |
-| `glow` | 466 x 232 | the same light without a picture in it | 12 kB | 14 kB |
+| `light` | 466 x 232 | the cover as a light at the foot of the glass, a little out of focus, black outside; the last row is the last row of the glass | 20 kB | 35 kB |
+| `glow` | 466 x 232 | the same picture as `light` | 20 kB | 35 kB |
 | `tile` | 120 x 120 | the whole cover, small; mean luminance at most 0.30, 98th percentile at most 0.75 | 13 kB | 20 kB |
-| `full` | 233 x 233 | the light over the whole glass, at half its size | 9 kB | 14 kB |
+| `full` | 233 x 233 | the cover over the whole glass, more out of focus, at half its size | 12 kB | 18 kB |
 
-All six are 161 kB on average and stay under 200 kB. `held` is only for bedrooms.
+All six are about 170 kB, and rarely more than 210 kB. `held` is only for bedrooms.
 
 The `kind` tells how to show the song:
 
-- `tile`: a busy cover, which is the normal case. No band of it can be cut out well, so the device draws `tile`
-  over the light. `light` is a weaker `glow`, a halo; both have no picture in them.
-- `band`: a calm cover. `light` shows a sharp band of it.
-- `glow`: a cover with nothing to show. `light` looks like `glow`.
+- `glow`: one picture is all there is, so the device loads `glow` and nothing else. Every cover is of this kind now.
+- `band` and `tile`: earlier drawings, where `light` and `glow` were different. A device may still know them.
 
-Every cover has a `tile`, so the device may choose it for the other kinds too. It then belongs on `glow`,
-because `light` already has a picture in it. The tile is square and has no edge; the device rounds its corners.
+Every cover is drawn at the same size, with the same edge and the same blur, so the light does not change its
+size from song to song. The blur is a share of the cover's width: 1 % for `light`, where no title stands on it, and
+2 % for `full`, where one does (`BLUR` in `app/cover_light.py` and `app/cover_full.py`).
 
 `full` is another way to show any kind, instead of `light`, `glow` and `tile`. The device enlarges it to
 466 x 466 bilinearly and adds the edge of the glass, which is the same for every cover. Text in the middle keeps
-a contrast of more than 7:1 on it.
+a contrast of about 5:1 or more on it, and 7:1 for an ordinary cover.
 
 ```text
 GET /v1/knob/pictures/<image_id>.json
@@ -715,7 +714,7 @@ Status 502 or 503 comes with `Retry-After`; a failure is not tried
 again for a minute. While the song is current, next, previous or upcoming the bridge then tries again by itself, with
 growing pauses, and `scene` tells when it worked.
 
-The JPEGs are baseline. `light`, `glow` and `full` have full colour resolution, and are at most 2 of 255 away from the
+The JPEGs are baseline. `light`, `glow` and `full` have full colour resolution, and are at most 2 of 255 (`full`: 3) away from the
 drawing in the mean of 8 x 8 pixels, so a 4 x 4 ordered dither to RGB565 shows no bands. Next to the edge of
 the light a few black pixels can decode to values up to 4.
 

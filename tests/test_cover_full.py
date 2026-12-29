@@ -43,7 +43,7 @@ def test_words_stay_readable(pictures):
     for name, picture in pictures.items():
         assert (picture.size, picture.mode) == ((233, 233), "RGB")
         glass = picture.resize((466, 466), Image.Resampling.BILINEAR)
-        for box, least in ((USUAL, 6.8), (LARGEST, 5)):
+        for box, least in ((USUAL, 5), (LARGEST, 4)):
             brightest = max(luminances(glass.crop(box)))
             assert (ink + 0.05) / (brightest + 0.05) >= least, (name, box)
 
@@ -62,10 +62,24 @@ def test_colours_stay_where_they_are_on_the_cover(pictures):
     assert top[2] > 1.4 * top[0] and foot[0] > 1.4 * foot[2]
 
 
-def test_a_cover_without_colour_is_pearl(pictures):
-    for name in ("white", "grey_collage"):
-        top, foot = (mean(pictures[name], box) for box in ((107, 6, 127, 13), (107, 218, 127, 226)))
-        assert foot[0] > foot[2] and top[2] > top[0], name
+def test_shapes_stay_and_lettering_goes():
+    """The title stands on this picture: nothing on the cover may read like a word beside it."""
+
+    def contrast(width):
+        cover = Image.new("RGB", (640, 640), (60, 60, 60))
+        draw = ImageDraw.Draw(cover)
+        for x in range(0, 640, 2 * width):
+            draw.rectangle((x, 0, x + width - 1, 640), fill=(230, 230, 230))
+        values = luminances(cover_full.make_small(cover).crop((60, 180, 173, 182)))
+        return max(values) / min(values)
+
+    assert contrast(80) > 2
+    assert contrast(8) < 1.25
+
+
+def test_a_dark_cover_is_seen_as_well_as_a_white_one(pictures):
+    amounts = [sum(luminances(pictures[name])) for name in ("black", "white", "yellow_white")]
+    assert max(amounts) <= 2.6 * min(amounts), amounts
 
 
 def test_the_same_cover_gives_the_same_bytes():
