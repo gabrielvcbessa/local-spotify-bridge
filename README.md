@@ -457,7 +457,7 @@ Also `about` (one press, by its request id), `what` (repeatable), `contains`, `l
 | --- | --- |
 | `pressed`, `asked` | a command or a request of the knob, as it came |
 | `spotify` | each request to Spotify: speaker, body, status, time; the answer when it changed something or failed |
-| `not_sent`, `no_player` | the bridge held a request back, or looked for a speaker after a 404 |
+| `not_sent`, `no_player`, `already_so` | the bridge held a request back, looked for a speaker after a 404, or found the wish already true |
 | `answer`, `told`, `timing` | the full answer to the knob, other messages by name, and how long each step took |
 | `player`, `speakers`, `chosen`, `status`, `knob` | what Spotify, the bridge or the knob says, each time it changes |
 | `failed`, `look_failed`, `warning`, `http`, `mqtt` | errors with their place in the code, HTTP requests that change something or fail, the MQTT link |
@@ -543,6 +543,9 @@ Spotify can accept a volume and name the old one for longer than the looks last.
 up to 30 seconds instead of the old one. A third value or another speaker counts at once. If the old volume is still
 there at the end, `state` gets it without another result. A volume that moved and is at most 2 from the asked one is
 confirmed, because some speakers round; `state` has the value of the speaker.
+
+Spotify refuses "play" while music plays, and "pause" in silence. When the player already is as asked, the command
+counts as done.
 
 Like and unlike are done when Spotify has accepted them: `state`, then a result with `"state_confirmed": true`,
 `"confirmation_reason": "accepted_by_spotify"` and `track_saved`. The bridge asks after 2, 6 and

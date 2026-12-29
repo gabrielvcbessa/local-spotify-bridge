@@ -71,6 +71,8 @@ def response_preview(response: httpx.Response | None) -> str | None:
         return f"<{len(response.content)} binary bytes>"
 
 
+# The player can name the old state for a moment.
+ALREADY_PAUSES = (0.0, 0.4)
 # A token this young that is refused is no better the next time. The login itself is the problem.
 NEW_TOKEN_SECONDS = 60.0
 
@@ -468,11 +470,34 @@ class SpotifyClient:
 
     async def play(self, body: dict[str, Any] | None = None, device_id: str | None = None) -> None:
         params = {"device_id": device_id} if device_id else None
-        await self.request("PUT", "/me/player/play", params=params, json=body or {}, expected_statuses={204})
+        try:
+            await self.request("PUT", "/me/player/play", params=params, json=body or {}, expected_statuses={204})
+        except httpx.HTTPStatusError as exc:
+            if body or device_id or not await self._is_already(True, exc):
+                raise
 
     async def pause(self, device_id: str | None = None) -> None:
         params = {"device_id": device_id} if device_id else None
-        await self.request("PUT", "/me/player/pause", params=params, expected_statuses={204})
+        try:
+            await self.request("PUT", "/me/player/pause", params=params, expected_statuses={204})
+        except httpx.HTTPStatusError as exc:
+            if device_id or not await self._is_already(False, exc):
+                raise
+
+    async def _is_already(self, playing: bool, exc: httpx.HTTPStatusError) -> bool:
+        """Spotify refuses "play" while music plays, for example when a skip has just started it, and "pause" in silence.
+
+        Nobody who presses minds that, so it counts as done. A real refusal leaves the player as it was.
+        """
+        if exc.response.status_code != 403:
+            return False
+        for pause in ALREADY_PAUSES:
+            await asyncio.sleep(pause)
+            state = await self.playback_state()
+            if state is not None and state.is_playing is playing:
+                journal.record("already_so", playing=playing, speaker=state.device_name)
+                return True
+        return False
 
     async def next_track(self, device_id: str | None = None) -> None:
         params = {"device_id": device_id} if device_id else None

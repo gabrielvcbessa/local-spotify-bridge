@@ -3,7 +3,7 @@
 import httpx
 import pytest
 
-from app import routes_playback, runtime
+from app import command_flow, routes_playback, runtime
 from app.errors import DEVICE_GONE, NOT_ALLOWED
 from app.knob_state import mqtt_status_payload
 from app.models import PlaybackCommand, SeekCommand, VolumeCommand
@@ -41,6 +41,9 @@ STORED = {
 @pytest.fixture
 async def made(monkeypatch):
     bridge = Bridge(monkeypatch, SlowSpotify(latency=0.0))
+    # This small Spotify does not show every change, and here only the way of the command counts.
+    monkeypatch.setattr(command_flow, "LAST_LOOKS", ())
+    monkeypatch.setattr(command_flow, "command_follow_up_delays", lambda *_: ())
     bridge.listed, bridge.stored, bridge.player_is_gone = [DEVICE], TargetDevice(device_id="phone", device_name="Phone"), False
     act = bridge.spotify.act
     changes = {path for _, path in COMMANDS.values()}

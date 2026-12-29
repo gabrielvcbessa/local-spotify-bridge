@@ -155,3 +155,40 @@ async def test_connections_outlive_the_gap_between_polls():
         assert pool._keepalive_expiry > 2 * runtime.settings.spotify_background_poll_interval_seconds or pool._keepalive_expiry >= 120
     finally:
         await client.close()
+
+
+def restricted(made, path):
+    """As Spotify does it: a wish that is already true is refused."""
+    real = made.spotify.act
+
+    def act(asked, request):
+        if asked == path:
+            return httpx.Response(403, json={"error": {"status": 403, "message": "Player command failed: Restriction violated"}})
+        return real(asked, request)
+
+    made.spotify.act = act
+
+
+@pytest.mark.parametrize(("command", "path", "playing"), [("play", PLAY, True), ("pause", PAUSE, False)])
+@pytest.mark.parametrize("late", [False, True])
+async def test_what_is_already_so_is_no_refusal(made, command, path, playing, late):
+    made.spotify.is_playing = playing
+    made.broker.current_state = made.broker.current_state.model_copy(update={"is_playing": not playing})
+    restricted(made, path)
+    if late:
+        made.spotify.older["is_playing"] = not playing
+        asyncio.get_running_loop().call_later(0.2, made.spotify.older.clear)
+    await made.press(command)
+    result = made.results()[-1]
+    assert (result["ok"], result["state_confirmed"]) == (True, True)
+    assert made.broker.current_state.is_playing is playing
+
+
+@pytest.mark.parametrize(("command", "path", "playing"), [("play", PLAY, False), ("pause", PAUSE, True)])
+async def test_a_real_refusal_is_told(made, command, path, playing):
+    made.spotify.is_playing = playing
+    restricted(made, path)
+    await made.press(command)
+    result = made.results()[-1]
+    assert (result["ok"], result["error_envelope"]["code"]) == (False, "not_allowed")
+    assert made.spotify.paths().count(path) == 1
