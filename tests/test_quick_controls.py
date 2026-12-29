@@ -192,3 +192,51 @@ async def test_a_real_refusal_is_told(made, command, path, playing):
     result = made.results()[-1]
     assert (result["ok"], result["error_envelope"]["code"]) == (False, "not_allowed")
     assert made.spotify.paths().count(path) == 1
+
+
+@pytest.mark.parametrize("presses", [2, 3, 4, 7])
+@pytest.mark.parametrize("gap", [0.0, 0.03, 0.12])
+async def test_quick_switches_show_only_the_last(monkeypatch, presses, gap):
+    """Pressed on and off faster than Spotify answers: no state between goes to the knob."""
+    made = Bridge(monkeypatch, SlowSpotify(latency=0.2))
+    await made.start()
+    wanted = [("pause", "play")[number % 2] for number in range(presses)]
+    await made.press(*wanted, gap=gap)
+    playing = wanted[-1] == "play"
+    assert made.spotify.is_playing is playing
+    assert made.shown("playing") == [playing]
+    assert [result["ok"] for result in made.results()] == [True] * presses
+    sent = [path for path in made.spotify.paths() if path in (PLAY, PAUSE)]
+    assert sent[-1] == (PLAY if playing else PAUSE)
+    if presses == 7:
+        assert len(sent) < presses
+
+
+async def test_a_skip_between_keeps_its_place(made):
+    await made.press("pause", "next", "play")
+    assert [path for path in made.spotify.paths() if path in (PLAY, PAUSE, "/me/player/next")] == [
+        PAUSE, "/me/player/next", PLAY
+    ]
+    assert made.broker.current_state.is_playing is True
+
+
+async def test_a_play_that_names_something_is_never_left_out(made):
+    await made.press(("play", {"context_uri": "spotify:playlist:p"}), "pause")
+    assert [path for path in made.spotify.paths() if path in (PLAY, PAUSE)] == [PLAY, PAUSE]
+
+
+async def test_a_player_that_is_late_is_asked_again(made):
+    """ "Restriction violated" right after the opposite: the player has not noticed that one yet."""
+    await made.press("pause")
+    real, refused = made.spotify.act, []
+
+    def act(asked, request):
+        if asked == PLAY and len(refused) < 2:
+            refused.append(asked)
+            return httpx.Response(403, json={"error": {"status": 403, "message": "Player command failed: Restriction violated"}})
+        return real(asked, request)
+
+    made.spotify.act = act
+    made.spotify.older["is_playing"] = True
+    await made.press("play")
+    assert (len(refused), made.spotify.is_playing, made.results()[-1]["ok"]) == (2, True, True)

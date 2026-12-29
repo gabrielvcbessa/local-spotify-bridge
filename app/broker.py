@@ -40,6 +40,7 @@ except ImportError:  # pragma: no cover - dependency is present in package insta
 
 
 logger = logging.getLogger(__name__)
+SWITCHES = ("play", "pause")
 
 
 def knob_view(availability: dict[str, Any]) -> dict[str, Any]:
@@ -1186,6 +1187,8 @@ class ConnectionBroker:
                 handler = self._mqtt_command_handler
                 if is_volume_command and generation != self._latest_volume_generation:
                     handler = superseded_volume_handler
+                elif is_bare_switch(payload) and self.newer_switch_waits():
+                    handler = superseded_switch_handler
                 await self._handle_mqtt_rpc(
                     payload, handler, self.mqtt_topic("command_result"), "command", reply=reply
                 )
@@ -1284,6 +1287,14 @@ class ConnectionBroker:
         running = self._running_command
         return any(
             command.type == "volume_set" and (running is None or command.request_id != running.request_id)
+            for command in self._waiting_commands
+        )
+
+    def newer_switch_waits(self) -> bool:
+        """A later "play" or "pause" is in line. Whatever the running one does, that one decides."""
+        running = self._running_command
+        return any(
+            command.type in SWITCHES and (running is None or command.request_id != running.request_id)
             for command in self._waiting_commands
         )
 
@@ -1617,6 +1628,16 @@ def mqtt_payload_type(payload: str) -> str | None:
         return None
     message_type = message.get("type")
     return message_type if isinstance(message_type, str) else None
+
+
+def is_bare_switch(payload: str) -> bool:
+    """A "play" or "pause" that says nothing else, such as what to play or where."""
+    message = readable(payload)
+    return isinstance(message, dict) and message.get("type") in SWITCHES and not message.keys() - {"type", "request_id"}
+
+
+async def superseded_switch_handler(_: dict[str, Any]) -> dict[str, Any]:
+    return await superseded_volume_handler(_) | {"reason": "superseded_by_newer_switch"}
 
 
 async def superseded_volume_handler(_: dict[str, Any]) -> dict[str, Any]:

@@ -544,6 +544,10 @@ up to 30 seconds instead of the old one. A third value or another speaker counts
 there at the end, `state` gets it without another result. A volume that moved and is at most 2 from the asked one is
 confirmed, because some speakers round; `state` has the value of the speaker.
 
+Of several quick "play" and "pause" only the last one counts. One that has a later one behind it in the line is not
+sent, and its result has `"reason": "superseded_by_newer_switch"`; a running one stops its check. No state is published
+for them, so a client never sees the steps between.
+
 Spotify refuses "play" while music plays, and "pause" in silence. When the player already is as asked, the command
 counts as done.
 

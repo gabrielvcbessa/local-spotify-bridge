@@ -1,7 +1,7 @@
 import base64
 import asyncio
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from time import perf_counter
@@ -73,6 +73,8 @@ def response_preview(response: httpx.Response | None) -> str | None:
 
 # The player can name the old state for a moment.
 ALREADY_PAUSES = (0.0, 0.4)
+LATE_SWITCH_SECONDS = 3.0
+LATE_SWITCH_PAUSES = (0.3, 0.5, 0.7)
 # A token this young that is refused is no better the next time. The login itself is the problem.
 NEW_TOKEN_SECONDS = 60.0
 
@@ -90,6 +92,8 @@ class SpotifyClient:
         # Gives a song the name with which it was announced; see `Editions.as_announced`.
         self.as_announced: Callable[[PlaybackSnapshot], PlaybackSnapshot] = lambda state: state
         self.hearts = Hearts()
+        # The last "play" or "pause" that Spotify accepted, and when.
+        self._switched = (True, float("-inf"))
         self._access_token: str | None = None
         self._token_fetched_at = float("-inf")
         self._token_expires_at = 0.0
@@ -470,27 +474,44 @@ class SpotifyClient:
 
     async def play(self, body: dict[str, Any] | None = None, device_id: str | None = None) -> None:
         params = {"device_id": device_id} if device_id else None
-        try:
+
+        async def ask() -> None:
             await self.request("PUT", "/me/player/play", params=params, json=body or {}, expected_statuses={204})
-        except httpx.HTTPStatusError as exc:
-            if body or device_id or not await self._is_already(True, exc):
-                raise
+
+        await self._switch(True, ask, bare=not body and not device_id)
 
     async def pause(self, device_id: str | None = None) -> None:
         params = {"device_id": device_id} if device_id else None
-        try:
-            await self.request("PUT", "/me/player/pause", params=params, expected_statuses={204})
-        except httpx.HTTPStatusError as exc:
-            if device_id or not await self._is_already(False, exc):
-                raise
 
-    async def _is_already(self, playing: bool, exc: httpx.HTTPStatusError) -> bool:
+        async def ask() -> None:
+            await self.request("PUT", "/me/player/pause", params=params, expected_statuses={204})
+
+        await self._switch(False, ask, bare=not device_id)
+
+    async def _switch(self, playing: bool, ask: Callable[[], Awaitable[None]], *, bare: bool) -> None:
         """Spotify refuses "play" while music plays, for example when a skip has just started it, and "pause" in silence.
 
-        Nobody who presses minds that, so it counts as done. A real refusal leaves the player as it was.
+        Nobody who presses minds that, so it counts as done. A real refusal leaves the player as it was. But right
+        after the opposite, the player may only be late: then the same is asked again. A refusal did nothing.
         """
-        if exc.response.status_code != 403:
-            return False
+        waits = iter(LATE_SWITCH_PAUSES)
+        while True:
+            try:
+                await ask()
+                self._switched = (playing, time.monotonic())
+                return
+            except httpx.HTTPStatusError as exc:
+                if not bare or exc.response.status_code != 403:
+                    raise
+                was, at = self._switched
+                pause = next(waits, None) if was is not playing and time.monotonic() - at < LATE_SWITCH_SECONDS else None
+                if pause is None:
+                    if await self._is_already(playing):
+                        return
+                    raise
+            await asyncio.sleep(pause)
+
+    async def _is_already(self, playing: bool) -> bool:
         for pause in ALREADY_PAUSES:
             await asyncio.sleep(pause)
             state = await self.playback_state()
