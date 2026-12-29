@@ -6,7 +6,7 @@ import json
 import httpx
 import pytest
 
-from app import device_targets, runtime, skips
+from app import runtime, skips
 from app.broker import StatePoller
 from slow_spotify import Bridge, SlowSpotify
 from test_play_history import song, track
@@ -138,12 +138,12 @@ async def test_no_player_is_the_only_answer_after_which_it_is_sent_again(monkeyp
     assert len(made.spotify.moves) == 2
 
 
-async def test_the_device_is_checked_once_when_the_last_look_is_old(monkeypatch):
+async def test_an_old_look_costs_no_question(monkeypatch):
     made = await bridge(monkeypatch)
-    made.broker.last_playback_check_monotonic -= device_targets.STATE_IS_FRESH_SECONDS + 1
+    made.broker.last_playback_check_monotonic -= 60
     await made.press("next", "next", "next")
-    assert made.spotify.paths()[:4] == [DEVICES, NEXT, NEXT, NEXT]
-    assert made.spotify.paths().count(DEVICES) == 1
+    assert made.spotify.paths()[:3] == [NEXT, NEXT, NEXT]
+    assert DEVICES not in made.spotify.paths()
 
 
 async def test_the_regular_poll_does_not_show_the_songs_between(monkeypatch):
