@@ -2,12 +2,15 @@
 
 import asyncio
 import time
-from typing import Any
+from datetime import UTC, datetime, timedelta, tzinfo
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 
 from . import background, debug_page, device_targets, knob_state, runtime
+from .clock import local_zone
+from .journal import as_text, journal
 from .mqtt_contract import mqtt_protocol_payload
 from .security import SESSION_COOKIE, is_authorized, login, login_page, require_api_key
 from .telemetry import DEFAULT_PERIODS_SECONDS, command_times, telemetry
@@ -85,6 +88,7 @@ async def health() -> dict[str, Any]:
         "mqtt_availability_at": runtime.broker.last_mqtt_availability_at if runtime.settings.mqtt_enabled else None,
         "mqtt_commands": runtime.broker.mqtt_command_status() if runtime.settings.mqtt_enabled else None,
         "command_times": command_times.summary(),
+        "journal": await asyncio.to_thread(journal.status),
         "mqtt_retained": runtime.broker.retained_payload_status() if runtime.settings.mqtt_enabled else None,
     }
 
@@ -124,6 +128,35 @@ async def debug_events(
         offset=offset,
         periods_seconds=DEFAULT_PERIODS_SECONDS,
     )
+
+
+@router.get("/v1/debug/journal", dependencies=[Depends(require_api_key)])
+async def debug_journal(
+    last: str = Query(default="1h", pattern=r"^\d{1,4}[mhd]$"),
+    since: datetime | None = None,
+    until: datetime | None = None,
+    problems: bool = False,
+    about: str | None = None,
+    what: Annotated[list[str] | None, Query()] = None,
+    contains: str | None = None,
+    limit: int = Query(default=500, ge=1, le=20_000),
+    form: Literal["text", "json"] = "text",
+) -> Response:
+    """What happened. Times without a zone are the local ones of the bridge."""
+    zone = local_zone(runtime.settings.time_zone)
+    until = as_local(until, zone) if until else datetime.now(UTC)
+    unit = {"m": "minutes", "h": "hours", "d": "days"}[last[-1]]
+    since = as_local(since, zone) if since else until - timedelta(**{unit: int(last[:-1])})
+    entries = await asyncio.to_thread(
+        journal.read, since, until, problems=problems, about_id=about, what=what or (), contains=contains, limit=limit
+    )
+    if form == "json":
+        return JSONResponse({"journal": journal.status(), "entries": entries})
+    return PlainTextResponse("".join(as_text(entry, zone) + "\n" for entry in entries))
+
+
+def as_local(moment: datetime, zone: tzinfo) -> datetime:
+    return moment if moment.tzinfo else moment.replace(tzinfo=zone)
 
 
 @router.get("/v1/debug/status", dependencies=[Depends(require_api_key)])

@@ -15,6 +15,7 @@ from .context_starts import UPCOMING_TRACKS
 from .editions import is_episode, linked_from, recording_code, same_recording
 from .hearts import Hearts, can_have_heart
 from .image_fetch import fetch_image
+from .journal import journal, readable
 from .models import CompactLibraryItem, CompactPage, PlaybackSnapshot
 from .play_history import HISTORY_LIMIT, is_same_song, older_tracks, track_preview_from_snapshot
 from .rate_limit import SpotifyRateLimiter
@@ -256,6 +257,7 @@ class SpotifyClient:
         wait_seconds = limiter.wait_seconds()
         limit = _patience.get()
         if limit is not None and wait_seconds > limit:
+            journal.record("not_sent", problem=True, request=f"{method.upper()} {path}", params=params, reason="spotify_limit", wait_ms=round(wait_seconds * 1000))
             raise SpotifyPaused(wait_seconds)
         if wait_seconds > 0:
             await asyncio.sleep(wait_seconds)
@@ -263,6 +265,7 @@ class SpotifyClient:
         started_at = perf_counter()
         response: httpx.Response | None = None
         error: str | None = None
+        failure: str | None = None
         cancelled = False
         command = running_command.get() if method.upper() != "GET" else None
         if command is not None:
@@ -294,13 +297,31 @@ class SpotifyClient:
             raise
         except Exception as exc:
             error = str(exc)
+            failure = type(exc).__name__
             raise
         finally:
+            took_ms = (perf_counter() - started_at) * 1000
+            asks_only = method.upper() == "GET"
+            went_well = error is None or cancelled
+            journal.record(
+                "spotify",
+                problem=not went_well,
+                request=f"{method.upper()} {path}",
+                params=params,
+                body=json,
+                status=response.status_code if response is not None else None,
+                # What the player says is in `player` and `speakers`, when it changes.
+                answer=None if asks_only and went_well else readable(response_preview(response)),
+                error=f"{failure}: {error}" if failure else None,
+                cancelled=cancelled or None,
+                waited_ms=round(wait_seconds * 1000) or None,
+                ms=round(took_ms),
+            )
             telemetry.record_spotify_api(
                 method=method,
                 path=path,
                 status_code=response.status_code if response is not None else None,
-                latency_ms=(perf_counter() - started_at) * 1000,
+                latency_ms=took_ms,
                 wait_seconds=wait_seconds,
                 retry_after=response.headers.get("Retry-After") if response is not None else None,
                 error=error,

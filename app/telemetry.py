@@ -12,6 +12,8 @@ from threading import Lock
 from time import monotonic, time
 from typing import Any
 
+from .journal import journal, readable
+
 
 DEFAULT_PERIODS_SECONDS: dict[str, int] = {
     "1h": 3600,
@@ -110,6 +112,8 @@ class BridgeTelemetry:
         skipped_reason: str | None = None,
         detail: str | None = None,
     ) -> None:
+        if published:
+            _journal_message(topic, payload_bytes, detail)
         self._append(
             TelemetryEvent(
                 ts=time(),
@@ -336,6 +340,23 @@ class _Row:
             "last_status_code": self._newest.status_code,
             "last_error": self._newest.error,
         }
+
+
+def _journal_message(topic: str, payload_bytes: int, text: str | None) -> None:
+    """Answers and the status in full, other messages by name. The heartbeat says nothing new."""
+    leaf = topic.rsplit("/", 1)[-1]
+    if leaf in ("freshness", "knob_report"):
+        return
+    if leaf.endswith("_result"):
+        answer = readable(text)
+        failed = isinstance(answer, dict) and (answer.get("ok") is False or answer.get("phase") == "failed")
+        journal.record("answer", problem=failed, to=topic, message=answer)
+    elif leaf == "status":
+        status = readable(text)
+        if isinstance(status, dict):
+            journal.changed("status", {key: status.get(key) for key in ("status", "message", "last_error", "target")})
+    else:
+        journal.record("told", topic=topic, bytes=payload_bytes)
 
 
 telemetry = BridgeTelemetry()

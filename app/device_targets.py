@@ -10,6 +10,7 @@ from fastapi import HTTPException
 
 from . import knob_state, runtime
 from .errors import DeviceNotSafeForControl
+from .journal import journal
 from .knob_mqtt import devices_payload, envelope
 from .spotify import SpotifyClient
 from .store import TargetDevice
@@ -48,6 +49,7 @@ async def send_to_player(
             if exc.response.status_code != 404:
                 raise
             device_id = await device_without_player(client, command_type)
+            journal.record("no_player", command=command_type, tries_speaker=device_id or "none")
             if device_id is None:
                 raise
     await send(device_id)
@@ -76,6 +78,10 @@ async def current_devices(client: SpotifyClient, *, refresh: bool = False) -> li
     payload = await client.devices()
     devices = payload.get("devices", []) if isinstance(payload, dict) else []
     cached_devices, cached_devices_at = devices, time.monotonic()
+    journal.changed("speakers", [
+        {key: device.get(key) for key in ("name", "id", "type", "is_active", "is_restricted", "supports_volume", "volume_percent")}
+        for device in devices
+    ])
     return devices
 
 

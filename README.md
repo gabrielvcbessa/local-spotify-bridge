@@ -377,6 +377,8 @@ SPOTIFY_QUIET_DEVICES_POLL_MAX_INTERVAL_SECONDS=300
 ACTIVE_CONSUMER_TTL_SECONDS=120
 DEBUG_TELEMETRY_MAX_EVENTS=20000
 DEBUG_TELEMETRY_RETENTION_SECONDS=604800
+JOURNAL_DAYS=7
+JOURNAL_MAX_BYTES=157286400
 SPOTIFY_RATE_LIMIT_WINDOW_SECONDS=30
 SPOTIFY_RATE_LIMIT_SOFT_REQUESTS_PER_WINDOW=20
 SPOTIFY_RATE_LIMIT_SOFT_RATIO=0.8
@@ -437,6 +439,32 @@ Telemetry is in-memory and private to the bridge process. `DEBUG_TELEMETRY_MAX_E
 buffer size and `DEBUG_TELEMETRY_RETENTION_SECONDS` controls how long events stay available. The
 defaults keep up to 20,000 events (about 12 MB) for at most 7 days. Song and playlist ids are left out of the row
 names, so all songs share a row.
+
+### Journal
+
+The counters above are gone after a restart. The journal is on disk, in `journal/` next to `DATA_PATH`, and keeps seven
+days, so that a problem can be looked at afterwards. Only the bridge can read the files; the endpoint needs the key.
+
+```bash
+curl -H "X-API-Key: $BRIDGE_API_KEY" "http://localhost:8090/v1/debug/journal?last=30m"
+curl -H "X-API-Key: $BRIDGE_API_KEY" "http://localhost:8090/v1/debug/journal?last=7d&problems=true"
+curl -H "X-API-Key: $BRIDGE_API_KEY" "http://localhost:8090/v1/debug/journal?since=2026-12-29T10:15&until=2026-12-29T10:25"
+```
+
+Also `about` (one press, by its request id), `what` (repeatable), `contains`, `limit` and `form=json`. A `!` marks a problem.
+
+| `what` | |
+| --- | --- |
+| `pressed`, `asked` | a command or a request of the knob, as it came |
+| `spotify` | each request to Spotify: speaker, body, status, time; the answer when it changed something or failed |
+| `not_sent`, `no_player` | the bridge held a request back, or looked for a speaker after a 404 |
+| `answer`, `told`, `timing` | the full answer to the knob, other messages by name, and how long each step took |
+| `player`, `speakers`, `chosen`, `status`, `knob` | what Spotify, the bridge or the knob says, each time it changes |
+| `failed`, `look_failed`, `warning`, `http`, `mqtt` | errors with their place in the code, HTTP requests that change something or fail, the MQTT link |
+| `started`, `stopped`, `lost` | the bridge itself, with its version, and entries that were too many |
+
+`about` ties together everything that one press caused. Passwords, keys and tokens are taken out, and of an HTTP request
+only the path is kept. `JOURNAL_DAYS=0` turns it off; `JOURNAL_MAX_BYTES` (150 MB) lets the oldest hours go earlier.
 
 ## REST API
 
