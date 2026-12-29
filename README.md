@@ -472,8 +472,11 @@ curl -X POST -H "X-API-Key: $BRIDGE_API_KEY" http://localhost:8090/v1/target \
   -d '{"device_name":"Living Room Speaker","transfer_playback":true,"play":true}'
 ```
 
-Once a target is set, control endpoints can omit `device_id`. The bridge resolves the stored target
-against Spotify's current device list, so it can recover when Spotify changes device IDs.
+Control endpoints can omit `device_id`: the command then goes to the speaker that plays, also when another one is the
+stored target. Spotify alone decides whether there is a player. The stored target, the device list and the last look
+never refuse a command, because each of them can be older than the music. They count only after Spotify answered that
+nothing plays; then the bridge looks for the speaker in a new device list, or says why there is none. Music never
+starts in the room of the stored target because of that.
 `GET /v1/target` also returns a `readiness` block with the resolved device, current risks, volume
 support, and whether the target is safe for live control. Requests that transfer playback while
 setting a target are refused before calling Spotify when the target cannot be resolved to a real
@@ -502,8 +505,8 @@ converges, allowing firmware to roll back its optimistic preview. `transfer` als
 retained devices topic. Tune the confirmation checkpoints with
 `COMMAND_FOLLOWUP_REFRESH_DELAYS_SECONDS` and `COMMAND_FOLLOWUP_REFRESH_PROFILES_SECONDS`.
 
-Volume, play, pause, seek, shuffle and repeat go straight to Spotify when the last look, at most 10 seconds
-old, shows the stored speaker. The device list is asked only when it does not, or after a 404. Each look asks
+Volume, play, pause, seek, shuffle and repeat go straight to Spotify, to the speaker that plays. The device list is
+asked only after a 404. Each look asks
 the player alone, and only the last answer is published. A newer volume ends the check of an older one, whose
 result then has `"confirmation_reason": "superseded_by_newer_volume"`.
 
@@ -524,9 +527,8 @@ calls:
 
 - Skips that wait in line are sent one right after the other, in the order in which they came. One check follows the
   last. Another command between them, such as the volume, keeps its place, and the skip before it is checked first.
-- The device list is asked at most once for all of them, and not at all when the last look at the player, at most
-  10 seconds old, shows music on the stored speaker. If Spotify then says that there is no player, the skip did not
-  happen; the device list is asked and the skip is sent to the speaker.
+- They go to the speaker that plays, without a question before. If Spotify says that there is no player, the skip did
+  not happen; the device list is asked, once for all of them, and the skip is sent to the speaker that it shows.
 - A skip with a lost answer or a server error is never sent again, because it could skip two songs.
 - The check asks only for the player, at once and then after pauses of 0.3, 0.3, 0.3, 0.5, 0.5, 0.8, 0.8 and 1 second,
   for at most 10 seconds, or about 2.5 seconds when another command waits. When the right song is there, its saved

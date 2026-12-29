@@ -20,8 +20,6 @@ cached_devices: list[dict[str, Any]] | None = None
 cached_devices_at: float | None = None
 # A list this young is good enough to try a move. Spotify says when it is wrong.
 DEVICES_RECENT_SECONDS = 60.0
-# The regular poll looks every five seconds while music plays and the display is on.
-STATE_IS_FRESH_SECONDS = 10.0
 
 
 class TargetNotReadyForLiveControl(ValueError):
@@ -33,98 +31,41 @@ class TargetNotReadyForLiveControl(ValueError):
         self.readiness = readiness
 
 
-async def verified_live_control_device_id(
-    client: SpotifyClient,
-    explicit_device_id_value: Any,
-    *,
-    command_type: str,
+async def send_to_player(
+    client: SpotifyClient, command_type: str, explicit: Any, send: Callable[[str | None], Awaitable[None]]
 ) -> str | None:
-    explicit = explicit_device_id(explicit_device_id_value)
-    if explicit:
-        return explicit
-    target = runtime.store.get_target_device()
-    if target is None:
-        return None
-    return await effective_live_control_device_id(client, target, command_type=command_type)
+    """Send a command to a named speaker, or else to the one that plays. Returns the speaker that had to be named.
+
+    Spotify decides whether there is a player. No stored speaker, device list or earlier look refuses before that:
+    they can all be older than the music. Only after a 404, when nothing happened, the speaker is looked for.
+    """
+    device_id = explicit_device_id(explicit)
+    if device_id is None:
+        try:
+            await send(None)
+            return None
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code != 404:
+                raise
+            device_id = await device_without_player(client, command_type)
+            if device_id is None:
+                raise
+    await send(device_id)
+    return device_id
 
 
-async def rest_live_control_device_id(
-    client: SpotifyClient,
-    explicit_device_id_value: Any,
-    *,
-    command_type: str,
-) -> str | None:
+async def rest_send_to_player(
+    client: SpotifyClient, command_type: str, explicit: Any, send: Callable[[str | None], Awaitable[None]]
+) -> None:
     try:
-        return await verified_live_control_device_id(client, explicit_device_id_value, command_type=command_type)
+        await send_to_player(client, command_type, explicit, send)
     except TargetNotReadyForLiveControl as exc:
         await knob_state.publish_mqtt_status(command_type=command_type, command_ok=False, command_error=str(exc), force_publish=True)
         raise HTTPException(status_code=409, detail={"message": str(exc), "readiness": exc.readiness}) from exc
 
 
-async def volume_device_id(client: SpotifyClient, explicit: str | None) -> str | None:
-    """The volume belongs to what is heard. None is the speaker that plays; the stored one counts only when none does."""
-    target = runtime.store.get_target_device()
-    if explicit or target is None:
-        return explicit
-    devices = await current_devices(client, refresh=True)
-    if active_device_from_list(devices) is not None:
-        return None
-    device = target_device_from_list(devices, target)
-    return explicit_device_id(device.get("id")) if device is not None else None
-
-
 def explicit_device_id(value: Any) -> str | None:
     return value if isinstance(value, str) and value else None
-
-
-def player_takes_commands(*, silent: bool = False) -> bool:
-    """The last look at the player is new, and shows a speaker in a state that takes commands.
-
-    `silent` also takes a speaker at volume zero.
-    """
-    state, seen_at = runtime.broker.current_state, runtime.broker.last_playback_check_monotonic
-    return bool(
-        state is not None
-        and seen_at is not None
-        and time.monotonic() - seen_at <= STATE_IS_FRESH_SECONDS
-        and state.device_is_active
-        and state.volume_control_supported
-        and (state.device_volume_percent or silent)
-        and not (state.raw.get("device") or {}).get("is_restricted")
-    )
-
-
-def is_on_target(*, playing: bool = False) -> bool:
-    """That speaker is the stored one. `playing` asks for music as well."""
-    target, state = runtime.store.get_target_device(), runtime.broker.current_state
-    return bool(
-        player_takes_commands()
-        and target is not None
-        and target.device_id
-        and state is not None
-        and state.device_id == target.device_id
-        and (state.is_playing or not playing)
-    )
-
-
-async def send_to_target(
-    client: SpotifyClient, command_type: str, command: dict[str, Any], send: Callable[[str | None], Awaitable[None]]
-) -> None:
-    """One request when the speaker is known. The device list is asked only when it is not, or is gone."""
-    is_volume = command_type == "volume_set"
-    explicit = explicit_device_id(command.get("device_id"))
-    if not explicit and (player_takes_commands(silent=True) if is_volume else is_on_target()):
-        try:
-            await send(None)  # Where the session is, also when it has just moved.
-            return
-        except httpx.HTTPStatusError as exc:
-            if exc.response.status_code != 404:
-                raise
-            # No player any more, so nothing happened. The long way finds the speaker, or says why not.
-    if is_volume:
-        await send(await volume_device_id(client, explicit))
-    else:
-        await send(await verified_live_control_device_id(client, explicit, command_type=command_type))
 
 
 async def current_devices(client: SpotifyClient, *, refresh: bool = False) -> list[dict[str, Any]]:
@@ -300,11 +241,11 @@ def active_playback_fallback_readiness(
     *,
     checked_at: str,
 ) -> dict[str, Any] | None:
+    """The speaker that plays, when it is not the stored one. Why the stored one does not play makes no difference."""
     if target is None or devices is None:
         return None
     target_readiness = target_device_readiness_from_devices(target, devices, checked_at=checked_at)
-    risks = target_readiness.get("risks", [])
-    if "inactive_device" not in risks or any(risk in risks for risk in ("target_not_found", "missing_device_id", "restricted_device")):
+    if target_readiness["active"]:
         return None
     active_device = active_device_from_list(devices)
     active_id = active_device.get("id") if isinstance(active_device, dict) else None
@@ -339,21 +280,23 @@ async def target_device_readiness(
     return target_device_readiness_from_devices(target, devices, checked_at=checked_at)
 
 
-async def effective_live_control_device_id(client: SpotifyClient, target: TargetDevice, *, command_type: str) -> str | None:
-    checked_at = datetime.now(UTC).isoformat()
+async def device_without_player(client: SpotifyClient, command_type: str) -> str | None:
+    """Spotify said that nothing plays. A new list may show a speaker that plays after all; None is no idea at all."""
+    target = runtime.store.get_target_device()
     devices = await current_devices(client, refresh=True)
-    readiness = target_device_readiness_from_devices(target, devices, checked_at=checked_at)
-    if readiness.get("ready_for_live_control", False):
-        return explicit_device_id(readiness.get("resolved_device_id"))
-    fallback = active_playback_fallback_readiness(target, devices, checked_at=checked_at)
-    if fallback is None or not fallback.get("playback_ready_for_live_control", False):
-        raise TargetNotReadyForLiveControl(command_type, readiness)
-    resolved_device_id = explicit_device_id(fallback.get("resolved_device_id"))
-    if resolved_device_id:
-        device = fallback.get("device") if isinstance(fallback.get("device"), dict) else {}
-        device_name = device.get("name") if isinstance(device.get("name"), str) else None
-        runtime.store.set_target_device(TargetDevice(device_id=resolved_device_id, device_name=device_name))
-    return resolved_device_id
+    active = active_device_from_list(devices)
+    active_id = explicit_device_id(active.get("id")) if active is not None else None
+    if active is not None and active_id and not active.get("is_restricted"):
+        if target is not None and target.device_id != active_id:
+            name = active.get("name")
+            runtime.store.set_target_device(TargetDevice(device_id=active_id, device_name=name if isinstance(name, str) else None))
+        return active_id
+    if target is None:
+        return None
+    readiness = target_device_readiness_from_devices(target, devices, checked_at=datetime.now(UTC).isoformat())
+    if command_type == "volume_set":
+        return explicit_device_id(readiness["resolved_device_id"])  # A volume makes no sound, so a silent speaker takes it.
+    raise TargetNotReadyForLiveControl(command_type, readiness)
 
 
 async def build_devices_payload(

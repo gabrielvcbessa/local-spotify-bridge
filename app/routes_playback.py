@@ -247,8 +247,9 @@ async def websocket_state(websocket: WebSocket) -> None:
 async def play(command: PlaybackCommand, client: Annotated[SpotifyClient, Depends(runtime.spotify_client)]):
     body = command.model_dump(exclude_none=True, exclude={"device_id"})
     try:
-        device_id = await device_targets.rest_live_control_device_id(client, command.device_id, command_type="play")
-        await client.play(body=body, device_id=device_id)
+        await device_targets.rest_send_to_player(
+            client, "play", command.device_id, lambda speaker: client.play(body=body, device_id=speaker)
+        )
         await knob_state.publish_mqtt_status(command_type="play", command_ok=True)
         await knob_state.publish_rest_command_refresh_status(
             client,
@@ -268,7 +269,7 @@ async def pause(
     client: Annotated[SpotifyClient, Depends(runtime.spotify_client)] = runtime.spotify,
 ):
     try:
-        await client.pause(device_id=await device_targets.rest_live_control_device_id(client, device_id, command_type="pause"))
+        await device_targets.rest_send_to_player(client, "pause", device_id, lambda speaker: client.pause(device_id=speaker))
         await knob_state.publish_mqtt_status(command_type="pause", command_ok=True)
         await knob_state.publish_rest_command_refresh_status(
             client,
@@ -288,7 +289,7 @@ async def next_track(
     client: Annotated[SpotifyClient, Depends(runtime.spotify_client)] = runtime.spotify,
 ):
     try:
-        await client.next_track(device_id=await device_targets.rest_live_control_device_id(client, device_id, command_type="next"))
+        await device_targets.rest_send_to_player(client, "next", device_id, lambda speaker: client.next_track(device_id=speaker))
         runtime.broker.mark_forward_transition_expected()
         await knob_state.publish_mqtt_status(command_type="next", command_ok=True)
         await knob_state.publish_rest_command_refresh_status(
@@ -309,7 +310,9 @@ async def previous_track(
     client: Annotated[SpotifyClient, Depends(runtime.spotify_client)] = runtime.spotify,
 ):
     try:
-        await client.previous_track(device_id=await device_targets.rest_live_control_device_id(client, device_id, command_type="previous"))
+        await device_targets.rest_send_to_player(
+            client, "previous", device_id, lambda speaker: client.previous_track(device_id=speaker)
+        )
         runtime.broker.mark_back_transition_expected()
         await knob_state.publish_mqtt_status(command_type="previous", command_ok=True)
         await knob_state.publish_rest_command_refresh_status(
@@ -363,9 +366,8 @@ async def transfer_playback(
 @router.post("/v1/control/seek", status_code=204, dependencies=[Depends(require_api_key), Depends(runtime.running_command)])
 async def seek(command: SeekCommand, client: Annotated[SpotifyClient, Depends(runtime.spotify_client)] = runtime.spotify):
     try:
-        await client.seek(
-            command.position_ms,
-            await device_targets.rest_live_control_device_id(client, command.device_id, command_type="seek"),
+        await device_targets.rest_send_to_player(
+            client, "seek", command.device_id, lambda speaker: client.seek(command.position_ms, speaker)
         )
         await knob_state.publish_mqtt_status(command_type="seek", command_ok=True)
         await knob_state.publish_rest_command_refresh_status(client, "seek")
@@ -381,8 +383,9 @@ async def set_volume(
     client: Annotated[SpotifyClient, Depends(runtime.spotify_client)] = runtime.spotify,
 ):
     try:
-        device_id = await device_targets.volume_device_id(client, command.device_id)
-        await client.set_volume(command.volume_percent, device_id)
+        await device_targets.rest_send_to_player(
+            client, "volume_set", command.device_id, lambda speaker: client.set_volume(command.volume_percent, speaker)
+        )
         await knob_state.publish_mqtt_status(command_type="volume_set", command_ok=True)
         await knob_state.publish_rest_command_refresh_status(client, "volume_set")
     except Exception as exc:

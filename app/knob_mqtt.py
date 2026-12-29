@@ -181,7 +181,7 @@ def status_payload(
     elif current_state is None:
         status = "no_active_playback"
         message = "Start Spotify playback on a target device."
-    elif not target_ready_for_live_control and not target_playback_ready_for_live_control:
+    elif not current_state.device_is_active and not target_ready_for_live_control and not target_playback_ready_for_live_control:
         status = "target_not_ready"
         message = "Target device is not ready for live control."
     else:

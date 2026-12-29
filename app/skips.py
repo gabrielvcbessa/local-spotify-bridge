@@ -168,28 +168,13 @@ async def send(client: SpotifyClient, burst: Burst, command_type: str, command: 
                 burst.exact = False
             raise
 
-    async def checked_device() -> str | None:
-        return await device_targets.verified_live_control_device_id(client, None, command_type=command_type)
-
     explicit = device_targets.explicit_device_id(command.get("device_id"))
-    if explicit:
-        await skip(explicit)
-    elif burst.device_checked:
+    if burst.device_checked and not explicit:
         await skip(burst.device_id)
-    elif device_targets.is_on_target(playing=True):
-        try:
-            await skip(None)  # Where the music plays, also when it has just moved.
-        except httpx.HTTPStatusError as exc:
-            if exc.response.status_code != 404:
-                raise
-            # Nothing plays any more, so nothing was skipped. The long way finds the speaker, or says why not.
-            burst.device_id = await checked_device()
-            await skip(burst.device_id)
-        burst.device_checked = True
     else:
-        burst.device_id = await checked_device()
-        burst.device_checked = True
-        await skip(burst.device_id)
+        named = await device_targets.send_to_player(client, command_type, explicit, skip)
+        if not explicit:
+            burst.device_id, burst.device_checked = named, True
     burst.steps.append(command_type)
     if command_type == "next":
         runtime.broker.mark_forward_transition_expected()

@@ -1,3 +1,4 @@
+import httpx
 import pytest
 
 from fastapi import HTTPException
@@ -55,6 +56,12 @@ class FakeSpotifyClient:
         return PlaybackSnapshot(title=f"Song {self.calls}")
 
 
+def player_is_gone() -> httpx.HTTPStatusError:
+    request = httpx.Request("PUT", "https://api.spotify.com/v1/me/player/play")
+    response = httpx.Response(404, json={"error": {"status": 404, "reason": "NO_ACTIVE_DEVICE"}}, request=request)
+    return httpx.HTTPStatusError("404", request=request, response=response)
+
+
 class FakeCommandSpotifyClient:
     def __init__(self) -> None:
         self.calls: list[tuple[str, str | None]] = []
@@ -64,29 +71,35 @@ class FakeCommandSpotifyClient:
             {"id": "speaker-2", "name": "Speaker 2", "is_active": False, "supports_volume": False},
         ]
 
+    def _command(self, name: str, device_id: str | None) -> None:
+        """Like Spotify: without a named speaker, one has to play."""
+        self.calls.append((name, device_id))
+        if device_id is None and not any(device.get("is_active") for device in self.device_items):
+            raise player_is_gone()
+
     async def play(self, body=None, device_id: str | None = None) -> None:
-        self.calls.append(("play", device_id))
+        self._command("play", device_id)
 
     async def pause(self, device_id: str | None = None) -> None:
-        self.calls.append(("pause", device_id))
+        self._command("pause", device_id)
 
     async def next_track(self, device_id: str | None = None) -> None:
-        self.calls.append(("next", device_id))
+        self._command("next", device_id)
 
     async def previous_track(self, device_id: str | None = None) -> None:
-        self.calls.append(("previous", device_id))
+        self._command("previous", device_id)
 
     async def seek(self, position_ms: int, device_id: str | None = None) -> None:
-        self.calls.append(("seek", device_id))
+        self._command("seek", device_id)
 
     async def set_volume(self, volume_percent: int, device_id: str | None = None) -> None:
-        self.calls.append(("volume", device_id))
+        self._command("volume", device_id)
 
     async def set_shuffle(self, enabled: bool, device_id: str | None = None) -> None:
-        self.calls.append(("shuffle", device_id))
+        self._command("shuffle", device_id)
 
     async def set_repeat(self, mode: str, device_id: str | None = None) -> None:
-        self.calls.append(("repeat", device_id))
+        self._command("repeat", device_id)
 
     async def transfer_playback(self, device_id: str, play: bool = True) -> None:
         self.calls.append(("transfer", device_id))
@@ -635,15 +648,11 @@ async def test_mqtt_fast_controls_use_command_follow_up_profiles(monkeypatch):
         refreshes.append((tuple(follow_up_delays), force_publish))
         return True
 
-    async def fake_command_device_id(_client, device_id):
-        return device_id
-
     async def fake_publish_mqtt_status(command_type=None, command_request_id=None, command_pending=None, command_ok=None, command_error=None, command_metadata=None):
         _ = command_error
         status_pulses.append((command_type, command_request_id, command_pending, command_ok))
 
     monkeypatch.setattr(runtime, "spotify", client)
-    monkeypatch.setattr(device_targets, "volume_device_id", fake_command_device_id)
     monkeypatch.setattr(knob_state, "refresh_and_publish", fake_refresh_and_publish)
     monkeypatch.setattr(knob_state, "publish_mqtt_status", fake_publish_mqtt_status)
 
@@ -880,16 +889,12 @@ async def test_rest_controls_use_command_specific_follow_up_profiles(monkeypatch
         refreshes.append(tuple(follow_up_delays))
         return True
 
-    async def fake_command_device_id(_client, device_id):
-        return device_id
-
     async def fake_publish_mqtt_status(command_type=None, command_request_id=None, command_pending=None, command_ok=None, command_error=None, command_metadata=None):
         _ = (command_pending, command_ok)
         events.append(("status", command_type, command_request_id, command_metadata))
         status_pulses.append((command_type, command_request_id, command_metadata))
 
     monkeypatch.setattr(knob_state, "refresh_and_publish", fake_refresh_and_publish)
-    monkeypatch.setattr(device_targets, "volume_device_id", fake_command_device_id)
     monkeypatch.setattr(knob_state, "publish_mqtt_status", fake_publish_mqtt_status)
 
     await routes_playback.play(PlaybackCommand(device_id="speaker-1"), client=client)
@@ -954,15 +959,11 @@ async def test_rest_seek_and_volume_publish_status_before_refresh(monkeypatch):
     async def fake_refresh_and_publish(_client, *, follow_up_delays=(), force_publish=False):
         events.append(("refresh", tuple(follow_up_delays)))
 
-    async def fake_command_device_id(_client, device_id):
-        return device_id
-
     async def fake_publish_mqtt_status(command_type=None, command_request_id=None, command_pending=None, command_ok=None, command_error=None, command_metadata=None):
         _ = (command_request_id, command_pending)
         events.append(("status", command_type, command_ok, command_metadata))
 
     monkeypatch.setattr(knob_state, "refresh_and_publish", fake_refresh_and_publish)
-    monkeypatch.setattr(device_targets, "volume_device_id", fake_command_device_id)
     monkeypatch.setattr(knob_state, "publish_mqtt_status", fake_publish_mqtt_status)
 
     await routes_playback.seek(SeekCommand(position_ms=42000, device_id="speaker-1"), client=client)
@@ -1004,14 +1005,10 @@ async def test_rest_control_success_survives_refresh_failure(monkeypatch):
     async def fake_refresh_and_publish(_client, *, follow_up_delays=(), force_publish=False):
         raise RuntimeError("rest refresh unavailable")
 
-    async def fake_command_device_id(_client, device_id):
-        return device_id
-
     async def fake_publish_mqtt_status(command_type=None, command_request_id=None, command_pending=None, command_ok=None, command_error=None, command_metadata=None):
         status_pulses.append((command_type, command_request_id, command_pending, command_ok))
 
     monkeypatch.setattr(knob_state, "refresh_and_publish", fake_refresh_and_publish)
-    monkeypatch.setattr(device_targets, "volume_device_id", fake_command_device_id)
     monkeypatch.setattr(knob_state, "publish_mqtt_status", fake_publish_mqtt_status)
 
     try:
@@ -1509,7 +1506,7 @@ async def test_rest_play_refuses_configured_target_that_is_not_ready(monkeypatch
     assert exc.value.status_code == 409
     assert exc.value.detail["readiness"]["ready_for_live_control"] is False
     assert exc.value.detail["readiness"]["risks"] == ["inactive_device", "volume_unavailable"]
-    assert client.calls == []
+    assert client.calls == [("play", None)]  # Only Spotify knows that nothing plays.
     assert status_pulses == [
         ("play", False, "play target is not ready for live control: inactive_device,volume_unavailable", True)
     ]
@@ -1531,7 +1528,7 @@ async def test_rest_seek_refuses_configured_target_that_is_not_ready(monkeypatch
     assert exc.value.status_code == 409
     assert exc.value.detail["readiness"]["ready_for_live_control"] is False
     assert exc.value.detail["readiness"]["risks"] == ["inactive_device", "volume_unavailable"]
-    assert client.calls == []
+    assert client.calls == [("seek", None)]
 
 
 @pytest.mark.asyncio
@@ -1595,7 +1592,7 @@ async def test_mqtt_next_refuses_configured_target_that_is_not_ready(monkeypatch
     with pytest.raises(device_targets.TargetNotReadyForLiveControl):
         await command_flow.handle_mqtt_command({"request_id": "knob-next-unready", "type": "next"})
 
-    assert client.calls == []
+    assert client.calls == [("next", None)]
     assert status_pulses == [
         ("next", "knob-next-unready", True, None, None),
         (
@@ -1634,8 +1631,8 @@ async def test_mqtt_next_uses_active_playback_when_configured_target_is_only_ina
 
     result = await command_flow.handle_mqtt_command({"request_id": "knob-next-fallback", "type": "next"})
 
-    assert client.calls == [("next", "speaker-1")]
-    assert stored_targets == [TargetDevice(device_id="speaker-1", device_name="Speaker 1")]
+    assert client.calls == [("next", None)]
+    assert stored_targets == []
     assert refreshes == [runtime.settings.command_followup_refresh_delays_for("next")]
     assert result["published_state"] is True
     assert result["queue_status_published"] is True
@@ -1673,8 +1670,8 @@ async def test_mqtt_next_uses_active_playback_without_volume_support(monkeypatch
 
     result = await command_flow.handle_mqtt_command({"request_id": "knob-next-phone", "type": "next"})
 
-    assert client.calls == [("next", "phone-1")]
-    assert stored_targets == [TargetDevice(device_id="phone-1", device_name="Phone")]
+    assert client.calls == [("next", None)]
+    assert stored_targets == []
     assert refreshes == [runtime.settings.command_followup_refresh_delays_for("next")]
     assert result["published_state"] is True
     assert result["queue_status_published"] is True
@@ -1699,7 +1696,7 @@ async def test_mqtt_seek_refuses_configured_target_that_is_not_ready(monkeypatch
     with pytest.raises(device_targets.TargetNotReadyForLiveControl):
         await command_flow.handle_mqtt_command({"request_id": "knob-seek-unready", "type": "seek", "position_ms": 42000})
 
-    assert client.calls == []
+    assert client.calls == [("seek", None)]
     assert status_pulses == [
         ("seek", "knob-seek-unready", True, None, None),
         (
@@ -1743,7 +1740,7 @@ async def test_mqtt_playback_mode_commands_refuse_configured_target_that_is_not_
     with pytest.raises(device_targets.TargetNotReadyForLiveControl):
         await command_flow.handle_mqtt_command(command)
 
-    assert client.calls == []
+    assert client.calls == [(command_type.removesuffix("_set"), None)]
     assert status_pulses == [
         (command_type, f"knob-{command_type}-unready", True, None, None),
         (
