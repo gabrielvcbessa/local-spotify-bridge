@@ -61,33 +61,49 @@ async def rest_live_control_device_id(
         raise HTTPException(status_code=409, detail={"message": str(exc), "readiness": exc.readiness}) from exc
 
 
-async def command_device_id(client: SpotifyClient, explicit_device_id: str | None) -> str | None:
-    return await client.resolve_target_device_id(explicit_device_id, runtime.store.get_target_device())
+async def volume_device_id(client: SpotifyClient, explicit: str | None) -> str | None:
+    """The volume belongs to what is heard. None is the speaker that plays; the stored one counts only when none does."""
+    target = runtime.store.get_target_device()
+    if explicit or target is None:
+        return explicit
+    devices = await current_devices(client, refresh=True)
+    if active_device_from_list(devices) is not None:
+        return None
+    device = target_device_from_list(devices, target)
+    return explicit_device_id(device.get("id")) if device is not None else None
 
 
 def explicit_device_id(value: Any) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
-def is_on_target(*, playing: bool = False, silent: bool = False) -> bool:
-    """The last look at the player is new, and shows the stored speaker in a state that takes commands.
+def player_takes_commands(*, silent: bool = False) -> bool:
+    """The last look at the player is new, and shows a speaker in a state that takes commands.
 
-    `playing` asks for music as well. `silent` also takes a speaker at volume zero.
+    `silent` also takes a speaker at volume zero.
     """
-    target = runtime.store.get_target_device()
     state, seen_at = runtime.broker.current_state, runtime.broker.last_playback_check_monotonic
     return bool(
-        target is not None
-        and target.device_id
-        and state is not None
+        state is not None
         and seen_at is not None
         and time.monotonic() - seen_at <= STATE_IS_FRESH_SECONDS
-        and (state.is_playing or not playing)
         and state.device_is_active
-        and state.device_id == target.device_id
         and state.volume_control_supported
         and (state.device_volume_percent or silent)
         and not (state.raw.get("device") or {}).get("is_restricted")
+    )
+
+
+def is_on_target(*, playing: bool = False) -> bool:
+    """That speaker is the stored one. `playing` asks for music as well."""
+    target, state = runtime.store.get_target_device(), runtime.broker.current_state
+    return bool(
+        player_takes_commands()
+        and target is not None
+        and target.device_id
+        and state is not None
+        and state.device_id == target.device_id
+        and (state.is_playing or not playing)
     )
 
 
@@ -97,7 +113,7 @@ async def send_to_target(
     """One request when the speaker is known. The device list is asked only when it is not, or is gone."""
     is_volume = command_type == "volume_set"
     explicit = explicit_device_id(command.get("device_id"))
-    if not explicit and is_on_target(silent=is_volume):
+    if not explicit and (player_takes_commands(silent=True) if is_volume else is_on_target()):
         try:
             await send(None)  # Where the session is, also when it has just moved.
             return
@@ -106,7 +122,7 @@ async def send_to_target(
                 raise
             # No player any more, so nothing happened. The long way finds the speaker, or says why not.
     if is_volume:
-        await send(await command_device_id(client, explicit))
+        await send(await volume_device_id(client, explicit))
     else:
         await send(await verified_live_control_device_id(client, explicit, command_type=command_type))
 
