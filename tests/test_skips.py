@@ -205,6 +205,15 @@ async def test_the_volume_is_heard_while_a_skip_is_checked(monkeypatch):
     assert made.broker.current_state.device_volume_percent == 40
 
 
+async def test_a_volume_on_its_way_when_the_check_ends_is_not_sent_twice(monkeypatch):
+    made = await bridge(monkeypatch, late=0.1)
+    made.spotify.held_back[VOLUME] = [0.5]
+    await made.press("next", ("volume_set", {"volume_percent": 40}), gap=0.02)
+    assert made.spotify.paths().count(VOLUME) == 1
+    assert made.results()[-1]["ok"] is True
+    assert made.broker.current_state.device_volume_percent == 40
+
+
 async def test_only_the_last_volume_counts_beside_a_skip(monkeypatch):
     made = await bridge(monkeypatch, late=0.6)
     await made.press("next", *(("volume_set", {"volume_percent": volume}) for volume in (40, 45, 50)), gap=0.05)
