@@ -57,7 +57,8 @@ def player_view(state: PlaybackSnapshot | None) -> dict[str, Any] | str:
         "playing": state.is_playing, "song": state.title, "song_id": state.item_id, "speaker": state.device_name,
         "speaker_id": state.device_id, "speaker_active": state.device_is_active, "volume": state.device_volume_percent,
         "volume_possible": state.volume_control_supported, "shuffle": state.shuffle_state, "smart_shuffle": state.smart_shuffle,
-        "repeat": state.repeat_state, "from": context["uri"],
+        "repeat": state.repeat_state, "shuffle_locked": state.shuffle_locked, "repeat_locked": state.repeat_locked,
+        "from": context["uri"],
     }
 
 
@@ -83,6 +84,8 @@ def states_are_meaningfully_different(
         "shuffle_state",
         "smart_shuffle",
         "repeat_state",
+        "shuffle_locked",
+        "repeat_locked",
         "next_track",
         "previous_track",
         "upcoming",

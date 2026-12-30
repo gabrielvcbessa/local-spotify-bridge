@@ -34,6 +34,8 @@ class SlowSpotify:
         # The places in `songs` where the playlist ends. The queue stops there, also when the playlist repeats.
         self.ends, self.repeat, self.shuffle = ends, repeat, False
         self.smart_shuffle = None
+        # What the player forbids now. None when it does not say.
+        self.disallows = None
         self.volume, self.is_playing, self.liked = 30, True, set()
         self.started = time.monotonic()
 
@@ -92,7 +94,8 @@ class SlowSpotify:
                 "is_playing": self.older.get("is_playing", self.is_playing), "progress_ms": min(progress, 170_000), "item": self.playing(place),
                 "device": DEVICE | {"volume_percent": self.older.get("volume", self.volume)}, "shuffle_state": self.shuffle, "repeat_state": self.repeat,
                 "context": {"type": "playlist", "uri": LIST},
-            } | ({} if self.smart_shuffle is None else {"smart_shuffle": self.smart_shuffle}))
+            } | ({} if self.smart_shuffle is None else {"smart_shuffle": self.smart_shuffle})
+              | ({} if self.disallows is None else {"actions": {"disallows": self.disallows}}))
         if path == "/me/player/queue":
             place = self.at(self.late * 0.5)
             end = min((end for end in self.ends if end >= place), default=len(self.songs))
