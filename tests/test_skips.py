@@ -192,6 +192,35 @@ async def test_the_volume_does_not_wait_long_for_a_song_that_does_not_come(monke
     assert before_volume.count(PLAYER) < len(skips.CHECK_PAUSES)
 
 
+async def test_the_volume_is_heard_while_a_skip_is_checked(monkeypatch):
+    made = await bridge(monkeypatch, late=0.6)
+    await made.press("next", ("volume_set", {"volume_percent": 40}))
+    asked = made.spotify.asked
+    volume_at = next(at for at, path, _ in asked if path == VOLUME)
+    skip_at = next(at for at, path, _ in asked if path == NEXT)
+    assert volume_at - skip_at < 0.3  # The song shows after 0.6.
+    assert made.spotify.paths().count(VOLUME) == 1
+    assert [result["ok"] for result in made.results()] == [True, True]
+    assert made.states()[-1][1:] == ("b", "c")
+    assert made.broker.current_state.device_volume_percent == 40
+
+
+async def test_only_the_last_volume_counts_beside_a_skip(monkeypatch):
+    made = await bridge(monkeypatch, late=0.6)
+    await made.press("next", *(("volume_set", {"volume_percent": volume}) for volume in (40, 45, 50)), gap=0.05)
+    asked = [int(about["volume_percent"]) for _, path, about in made.spotify.asked if path == VOLUME]
+    assert asked == sorted(set(asked)) and asked[-1] == 50
+    assert made.broker.current_state.device_volume_percent == 50
+
+
+async def test_a_volume_that_fails_beside_a_skip_is_sent_in_its_turn(monkeypatch):
+    made = await bridge(monkeypatch, late=0.4)
+    made.spotify.failures[VOLUME] = [502]
+    await made.press("next", ("volume_set", {"volume_percent": 40}))
+    assert made.spotify.volume == 40
+    assert made.results()[-1]["ok"] is True
+
+
 async def test_previous_can_start_the_same_song_again(monkeypatch):
     made = await bridge(monkeypatch, display=False)
     await made.press("previous")
