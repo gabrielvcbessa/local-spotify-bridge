@@ -288,5 +288,8 @@ def mqtt_control_state_payload(
         "context": context,
         "shuffle": state.shuffle_state if state else None,
         "repeat": state.repeat_state if state else None,
-    } | ({"smart_shuffle": state.smart_shuffle} if state and state.smart_shuffle is not None else {}) | (shown_names(state.title, state.artists) if state else {})
+    } | (shown_names(state.title, state.artists) if state else {})
+    for name in ("smart_shuffle", "shuffle_locked", "repeat_locked"):
+        if state and getattr(state, name) is not None:
+            payload[name] = getattr(state, name)
     return envelope(version=version, payload=payload)

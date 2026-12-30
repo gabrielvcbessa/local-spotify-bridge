@@ -29,6 +29,9 @@ class PlaybackSnapshot(BaseModel):
     # Spotify sends it, but does not document it. None when it is missing.
     smart_shuffle: bool | None = None
     repeat_state: str | None = None
+    # Spotify lets nobody change it now, as in the similar songs after the end of a playlist. None when it did not say.
+    shuffle_locked: bool | None = None
+    repeat_locked: bool | None = None
     next_track: dict[str, Any] | None = None
     previous_track: dict[str, Any] | None = None
     raw: dict[str, Any] = Field(default_factory=dict)

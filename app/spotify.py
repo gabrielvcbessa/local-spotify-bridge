@@ -811,8 +811,19 @@ def normalize_playback(payload: dict[str, Any]) -> PlaybackSnapshot:
         shuffle_state=payload.get("shuffle_state"),
         smart_shuffle=payload["smart_shuffle"] if isinstance(payload.get("smart_shuffle"), bool) else None,
         repeat_state=payload.get("repeat_state"),
+        shuffle_locked=locked(payload, "toggling_shuffle"),
+        repeat_locked=locked(payload, "toggling_repeat_context", "toggling_repeat_track"),
         raw=payload,
     )
+
+
+def locked(payload: dict[str, Any], *switches: str) -> bool | None:
+    """An advertisement locks everything for half a minute. That says nothing about the music around it."""
+    actions = payload.get("actions")
+    if not isinstance(actions, dict) or payload.get("currently_playing_type") == "ad":
+        return None
+    forbidden = actions.get("disallows")
+    return isinstance(forbidden, dict) and all(forbidden.get(switch) is True for switch in switches)
 
 
 def words_without_item(playing_type: Any) -> str:

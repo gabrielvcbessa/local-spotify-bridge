@@ -872,6 +872,10 @@ The title then says what kind of thing it is: `Advertisement`, `Podcast`, `Unkno
 `control_state` has `smart_shuffle`, `true` or `false`, next to `shuffle` when Spotify sends it. Spotify does not
 document this field and offers no way to set it. If `shuffle_set` does not change the player, the result says so.
 
+`shuffle_locked` and `repeat_locked` are `true` while Spotify lets nobody change the switch, `false` when it does, and
+are left out when it does not say. When a playlist ends and Spotify goes on with similar songs, both are locked until
+a playlist or an album is started again: `shuffle_set` and `repeat_set` are answered with `not_allowed`.
+
 Firmware behavior:
 
 - `payload_hash` changes when anything render-relevant changes.
