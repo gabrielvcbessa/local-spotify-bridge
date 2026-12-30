@@ -16,8 +16,10 @@ SIZE    Every cover is drawn 300 px wide, and the glass shows the same part of i
         to nearly three quarters.
 BLUR    A share of the cover's width. At 1 % people and shapes are clear and small lettering is nearly gone. No
         title stands on this picture, so it may be sharper than the one over the whole glass.
-EDGE    Toward its edge the light no longer follows the light and dark of the cover, only its colour. So it ends at
-        the same place for a black cover and for a white one: otherwise the light looks smaller for some songs.
+EDGE    The cover is as clear at the edge as at the foot: only its brightness falls. Blurring it there made a ring.
+SAME    Toward the edge a place is measured against the light round about it, no longer against the whole cover, and
+        at the very end it gives up its light and dark. So the light ends at the same place for a black cover and
+        for a white one: otherwise it looks smaller for some songs.
 AMOUNT  The mean luminance of the cover counts as 1: every cover gives about the same light.
 HUE     Black has no colour. It borrows the colour round about, where the coloured places count most.
 PEARL   What has no colour at all is champagne at the foot and silver above.
@@ -28,16 +30,18 @@ from collections import namedtuple
 
 from PIL import Image
 
-from .cover_blur import L2S, S2L, blur, colour_about, l2s, lum, numbers, planes, sstep
+from .cover_blur import L2S, S2L, blur, colour_about, l2s, lum, numbers, plane, planes, sstep
 
 Light = namedtuple("Light", "light glow tile kind reason")
 
 W, H, CX = 466, 232, 232.5
 DEPTH, WIDE = 24.0, 1.04  # d = distance from the bottom point, a little wider than tall
-E_FULL, E_END, E_POW = 20.0, 226.0, 1.3  # exposure: full to d 20, black at d 226
+E_FULL, E_END, E_POW = 18.0, 220.0, 1.2  # exposure: full to d 18, black at d 220
 SIZE, FOOT = 300, 0.72  # the width at which every cover is drawn; this much of its height is at the last row
 BLUR = 0.01  # of the width of the cover
-HUE_FROM, EVEN_FROM = (80, 165), (70, 165)  # d: from here to there the colour round about, and the even light, take over
+NEAR_FROM, EVEN_FROM = (40, 150), (80, 178)  # d: from here to there the light round about, and an even light, take over
+ABOUT, ABOUT_GRID = 0.075, 50  # how wide "round about" is, of the width of the cover, and the grid it is made on
+NEAR_MOST, NEAR_LEAST, NEAR_POW = 1.7, 0.34, 0.8  # MOST and LEAST against the light round about, and the contrast left
 LEVEL = 0.155  # the luminance of the mean of a cover, at full exposure
 MOST, LEAST = 1.9, 0.16  # how far a place goes above the mean (soft), and what black keeps
 Y_MAX = 0.46
@@ -47,7 +51,7 @@ PEARL_WARM, PEARL_COOL = (1.00, 0.86, 0.70), (0.80, 0.88, 1.00)
 PEARL_SHARE, PEARL_SAT = 0.6, (0.06, 0.22)
 TILE = 120  # The side of the tile in pixels.
 TILE_MEAN, TILE_P98 = 0.30, 0.75  # a light cover is held to these (linear luminance)
-RECIPE_VERSION = f"10.{TILE}"
+RECIPE_VERSION = f"11.{TILE}"
 
 _GEO = []
 
@@ -72,7 +76,7 @@ def _geo():
                         (y * W + x) * 3,
                         row + min(SIZE - 1, max(0, x - left)),
                         e,
-                        sstep(*HUE_FROM, d),
+                        sstep(*NEAR_FROM, d),
                         sstep(*EVEN_FROM, d),
                         cap if cap < 1 else 0.0,
                         (pearl[0] * k, pearl[1] * k, pearl[2] * k),
@@ -86,24 +90,31 @@ def warm_up():
     _geo()
 
 
+def _light_about(rgb):
+    """The luminance round about each place."""
+    n = ABOUT_GRID
+    small = [numbers(p.resize((n, n), Image.Resampling.BOX)) for p in rgb]
+    wide = blur(plane((lum(*c) for c in zip(*small)), (n, n)), ABOUT * n)
+    return numbers(wide.resize((SIZE, SIZE), Image.Resampling.BILINEAR))
+
+
 def _draw(cover):
     rgb = planes(cover.resize((SIZE, SIZE), Image.Resampling.LANCZOS))
     hue = [
         numbers(p.resize((SIZE, SIZE), Image.Resampling.BILINEAR)) for p in colour_about(rgb, SIZE * 0.1, 60)
     ]
     near = [numbers(blur(p, SIZE * BLUR)) for p in rgb]
+    light_about = _light_about(rgb)
     geo = _geo()
     # The colour round about counts by the luminance of the place, and a little more, which is all that black has.
     about = sum(lum(near[0][c], near[1][c], near[2][c]) for _, c, *_ in geo[::7]) / len(geo[::7])
     own = 0.05 * about + 0.002
     places = []
     total = weight = 0.0
-    for at, c, e, far, _, _, _ in geo:
-        r, g, b = max(0.0, near[0][c]), max(0.0, near[1][c]), max(0.0, near[2][c])
-        k = lum(r, g, b) * far + own
-        r = max(1e-9, r * (1 - far) + hue[0][c] * k)
-        g = max(1e-9, g * (1 - far) + hue[1][c] * k)
-        b = max(1e-9, b * (1 - far) + hue[2][c] * k)
+    for _, c, e, *_ in geo:
+        r = max(1e-9, near[0][c] + hue[0][c] * own)
+        g = max(1e-9, near[1][c] + hue[1][c] * own)
+        b = max(1e-9, near[2][c] + hue[2][c] * own)
         m = max(r, g, b, 1e-6)
         r, g, b = (r / m) ** SAT * m, (g / m) ** SAT * m, (b / m) ** SAT * m
         y = lum(r, g, b) + 1e-6
@@ -112,10 +123,14 @@ def _draw(cover):
         places.append((r, g, b, y))
     mean = total / weight
     tanh = math.tanh
+    least = 0.03 * about + 0.0015  # so that a black place in a black cover is not far below what is round about it
     out = bytearray(W * H * 3)
-    for (at, _, e, _, even, cap, pearl), (r, g, b, y) in zip(geo, places):
+    for (at, c, e, far, even, cap, pearl), (r, g, b, y) in zip(geo, places):
         level = LEAST + (1 - LEAST) * MOST * tanh(y / mean / MOST)
-        want = LEVEL * e * (level * (1 - even) + even)
+        if far:
+            beside = ((y + least) / (max(0.0, light_about[c]) * 1.06 + least)) ** NEAR_POW
+            level += (NEAR_LEAST + (1 - NEAR_LEAST) * NEAR_MOST * tanh(beside / NEAR_MOST) - level) * far
+        want = LEVEL * e * (level + (1 - level) * even)
         want = Y_MAX * tanh(want / Y_MAX)
         if cap:
             want = cap * tanh(want / cap)

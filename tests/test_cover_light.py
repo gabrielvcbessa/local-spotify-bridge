@@ -88,6 +88,23 @@ def test_shapes_stay_and_small_lettering_goes():
     assert contrast(lettering()) < 2
 
 
+def test_the_colours_do_not_run_together_near_the_edge():
+    """The owner saw a blurred ring round a clear middle: red and blue stripes must stay red and blue out there."""
+    cover = Image.new("RGB", (SIDE, SIDE), (200, 40, 40))
+    draw = ImageDraw.Draw(cover)
+    for x in range(0, SIDE, 64):
+        draw.rectangle((x, 0, x + 31, SIDE), fill=(40, 60, 200))
+    light = cover_light.make_light(cover).light
+
+    def apart(left):  # red against blue, over one stripe of each, 15 px wide
+        raw = light.crop((left, 215, left + 30, 216)).tobytes()
+        shares = [(r + 1) / (b + 1) for r, b in zip(raw[0::3], raw[2::3])]
+        return max(shares) / min(shares)
+
+    assert apart(218) > 12
+    assert apart(83) > 12 and apart(353) > 12, (apart(83), apart(353))
+
+
 def test_no_colour_that_the_cover_does_not_have(lights):
     """An enlarging filter that overshoots gave blue and green lines beside dark places."""
     cover = Image.new("RGB", (SIDE, SIDE), (250, 160, 60))

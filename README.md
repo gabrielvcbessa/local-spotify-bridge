@@ -682,6 +682,7 @@ The `kind` tells how to show the song:
 Every cover is drawn at the same size, with the same edge and the same blur, so the light does not change its
 size from song to song. The blur is a share of the cover's width: 1 % for `light`, where no title stands on it, and
 2 % for `full`, where one does (`BLUR` in `app/cover_light.py` and `app/cover_full.py`).
+Toward the edge of `light` only the brightness falls: the cover stays as clear there as at the foot.
 
 `full` is another way to show any kind, instead of `light`, `glow` and `tile`. The device enlarges it to
 466 x 466 bilinearly and adds the edge of the glass, which is the same for every cover. Text in the middle keeps
