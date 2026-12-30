@@ -209,10 +209,10 @@ async def unless_a_skip_waits(work: Awaitable[T], limit: float) -> T:
         skip.cancel()
 
 
-async def send_volumes(client: SpotifyClient, burst: Burst) -> None:
+async def send_volumes(client: SpotifyClient, burst: Burst, ended: asyncio.Event, sending: asyncio.Event) -> None:
     """Runs beside the check. A volume that Spotify does not take here is sent again in its turn."""
     broker = runtime.broker
-    while True:
+    while not ended.is_set():
         command = broker.volume_in_line()
         if command is None:
             await broker.wait_for_command()
@@ -221,21 +221,28 @@ async def send_volumes(client: SpotifyClient, burst: Burst) -> None:
         if state is None or not state.volume_control_supported:
             return
         about.set(command.request_id)
+        sending.set()
         try:
             await client.set_volume(command.volume, burst.device_id)
         except Exception as exc:
             journal.record("volume_ahead", problem=True, error=str(exc))
             return
+        finally:
+            sending.clear()
         command.sent_ahead = True
 
 
 async def check(client: SpotifyClient, burst: Burst) -> Check:
     """See `look`. Meanwhile the volume goes on."""
-    volumes = asyncio.ensure_future(send_volumes(client, burst))
+    ended, sending = asyncio.Event(), asyncio.Event()
+    volumes = asyncio.ensure_future(send_volumes(client, burst, ended, sending))
     try:
         return await look(client, burst)
     finally:
-        volumes.cancel()
+        # One that is on its way is waited for. Sent a second time, it could arrive after a newer one.
+        ended.set()
+        if not sending.is_set():
+            volumes.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await volumes
 
