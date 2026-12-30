@@ -770,7 +770,10 @@ async def carry_out(command: dict[str, Any]) -> dict[str, Any]:
                 await runtime.spotify.set_volume(volume_percent, device_id)
                 runtime.broker.volume.sent(volume_percent, device_id, before_state)
 
-            await send(set_volume)
+            if runtime.broker.volume_was_sent_ahead():
+                runtime.broker.volume.sent(volume_percent, None, before_state)
+            else:
+                await send(set_volume)
         elif command_type == "seek":
             position_ms = command.get("position_ms")
             if not isinstance(position_ms, int) or position_ms < 0:

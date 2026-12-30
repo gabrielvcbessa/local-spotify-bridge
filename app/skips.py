@@ -4,11 +4,14 @@ A command holds the command lock until its check has ended. When another skip is
 one stops checking and leaves its burst here; that one goes on with it. So nothing is sent twice or in another
 order, and only the last song is looked for.
 
+A volume does not depend on the song. It is sent to Spotify while the check still runs, and confirmed in its turn.
+
 After the last skip only the player is asked, until it names the right song. What comes next and whether the song
 is saved is asked once, for that song. Nothing is published before.
 """
 
 import asyncio
+import contextlib
 import time
 from collections.abc import Awaitable
 from dataclasses import dataclass, field
@@ -17,6 +20,7 @@ from typing import Any, TypeVar
 import httpx
 
 from . import device_targets, runtime
+from .journal import about, journal
 from .models import PlaybackSnapshot
 from .play_history import is_track
 from .spotify import SpotifyClient, SpotifyPaused
@@ -205,7 +209,38 @@ async def unless_a_skip_waits(work: Awaitable[T], limit: float) -> T:
         skip.cancel()
 
 
+async def send_volumes(client: SpotifyClient, burst: Burst) -> None:
+    """Runs beside the check. A volume that Spotify does not take here is sent again in its turn."""
+    broker = runtime.broker
+    while True:
+        command = broker.volume_in_line()
+        if command is None:
+            await broker.wait_for_command()
+            continue
+        state = broker.current_state
+        if state is None or not state.volume_control_supported:
+            return
+        about.set(command.request_id)
+        try:
+            await client.set_volume(command.volume, burst.device_id)
+        except Exception as exc:
+            journal.record("volume_ahead", problem=True, error=str(exc))
+            return
+        command.sent_ahead = True
+
+
 async def check(client: SpotifyClient, burst: Burst) -> Check:
+    """See `look`. Meanwhile the volume goes on."""
+    volumes = asyncio.ensure_future(send_volumes(client, burst))
+    try:
+        return await look(client, burst)
+    finally:
+        volumes.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await volumes
+
+
+async def look(client: SpotifyClient, burst: Burst) -> Check:
     """Look until the player is where the skips lead, then publish it. Raises AnotherSkipWaits."""
     broker = runtime.broker
     started_at = time.monotonic()

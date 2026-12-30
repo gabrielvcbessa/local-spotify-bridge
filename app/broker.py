@@ -143,6 +143,9 @@ class _WaitingCommand:
     type: str | None
     request_id: str | None
     arrived_at: float = field(default_factory=time.monotonic)
+    # The value of a "volume_set", and whether Spotify has taken it before the command's turn.
+    volume: int | None = None
+    sent_ahead: bool = False
 
 
 @dataclass
@@ -1186,7 +1189,8 @@ class ConnectionBroker:
 
         async def run() -> None:
             _command_reply.set(reply)
-            async with self._command_turn(summary.get("type"), summary.get("request_id"), clock):
+            volume = volume_of(payload) if is_volume_command else None
+            async with self._command_turn(summary.get("type"), summary.get("request_id"), clock, volume):
                 handler = self._mqtt_command_handler
                 if is_volume_command and generation != self._latest_volume_generation:
                     handler = superseded_volume_handler
@@ -1254,10 +1258,10 @@ class ConnectionBroker:
 
     @asynccontextmanager
     async def _command_turn(
-        self, command_type: str | None, request_id: str | None, clock: CommandClock | None = None
+        self, command_type: str | None, request_id: str | None, clock: CommandClock | None = None, volume: int | None = None
     ) -> AsyncIterator[None]:
         """One command at a time, in the order in which they came."""
-        command = _WaitingCommand(command_type, request_id)
+        command = _WaitingCommand(command_type, request_id, volume=volume)
         self._waiting_commands.append(command)
         self._command_arrived.set()
         try:
@@ -1292,6 +1296,20 @@ class ConnectionBroker:
             command.type == "volume_set" and (running is None or command.request_id != running.request_id)
             for command in self._waiting_commands
         )
+
+    def volume_in_line(self) -> _WaitingCommand | None:
+        """The last volume, when nothing but volumes waits. It is not sent ahead of anything it could belong to."""
+        if not self._waiting_commands or any(command.type != "volume_set" for command in self._waiting_commands):
+            return None
+        last = self._waiting_commands[-1]
+        return last if last.volume is not None and not last.sent_ahead else None
+
+    def volume_was_sent_ahead(self) -> bool:
+        return self._running_command is not None and self._running_command.sent_ahead
+
+    async def wait_for_command(self) -> None:
+        self._command_arrived.clear()
+        await self._command_arrived.wait()
 
     def newer_switch_waits(self) -> bool:
         """A later "play" or "pause" is in line. Whatever the running one does, that one decides."""
@@ -1641,6 +1659,15 @@ def is_bare_switch(payload: str) -> bool:
 
 async def superseded_switch_handler(_: dict[str, Any]) -> dict[str, Any]:
     return await superseded_volume_handler(_) | {"reason": "superseded_by_newer_switch"}
+
+
+def volume_of(payload: str) -> int | None:
+    """A volume that is certain to be a good one. Anything else is left to the command itself, which says what is wrong."""
+    try:
+        value = json.loads(payload).get("volume_percent")
+    except (ValueError, AttributeError):
+        return None
+    return value if type(value) is int and 0 <= value <= 100 else None
 
 
 async def superseded_volume_handler(_: dict[str, Any]) -> dict[str, Any]:
