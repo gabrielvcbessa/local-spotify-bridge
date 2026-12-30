@@ -40,6 +40,9 @@ VOLUME_STEP = 2
 # When the list of liked songs is asked whether a like arrived. Spotify accepted it, and the list may be a little
 # behind, so only the last "no" counts.
 LIKE_CHECK_PAUSES = (2.0, 4.0, 9.0)
+# After a playlist ended, Spotify goes on with similar songs and locks repeat. A start of the playlist unlocks it, but
+# only when the speaker has taken the start.
+REPEAT_AFTER_START_PAUSES = (0.4, 0.8, 1.5, 3.0)
 
 
 def expected_playing_for_command(command_type: str, command: dict[str, Any] | None = None, *, currently_playing: bool | None = None) -> bool | None:
@@ -699,6 +702,8 @@ async def carry_out(command: dict[str, Any]) -> dict[str, Any]:
         request_id = None
     command_policy = mqtt_command_policy(command_type)
     runtime.broker.command_begins(command_type)
+    if command_type in {"repeat_set", "select_source", "play_library_item", "play_last"}:
+        RepeatWish.now = None
     if command_type in SKIP_COMMANDS:
         return await handle_skip(command_type, command, request_id)
     before_state = runtime.broker.current_state.model_copy(deep=True) if runtime.broker.current_state is not None else None
@@ -775,7 +780,10 @@ async def carry_out(command: dict[str, Any]) -> dict[str, Any]:
             context_uri = command.get("uri") or command.get("context_uri")
             if not isinstance(context_uri, str) or not context_uri:
                 raise ValueError("select_source requires uri or context_uri.")
+            wish = repeat_wish(command)
             await start_source(runtime.spotify, command, {"context_uri": context_uri}, command_type=command_type, before=before_state)
+            if wish is not None:
+                runtime.broker.run_in_background(RepeatWish(wish).fulfil(runtime.spotify, command.get("device_id")))
         elif command_type == "transfer":
             device_id = command.get("device_id")
             if not isinstance(device_id, str) or not device_id:
@@ -847,6 +855,42 @@ async def carry_out(command: dict[str, Any]) -> dict[str, Any]:
             command_metadata={"phase": "failed", "state_confirmed": False},
         )
         raise
+
+
+class RepeatWish:
+    """Repeat for a playlist that was just started. Only the last wish counts."""
+
+    now: "RepeatWish | None" = None
+
+    def __init__(self, mode: str) -> None:
+        self.mode = mode
+        RepeatWish.now = self
+
+    async def fulfil(self, client: SpotifyClient, device_id: Any) -> None:
+        try:
+            for pause in REPEAT_AFTER_START_PAUSES:
+                await asyncio.sleep(pause)
+                if RepeatWish.now is not self:
+                    return
+                try:
+                    await device_targets.send_to_player(client, "repeat_set", device_id, lambda target: client.set_repeat(self.mode, target))
+                except Exception as exc:
+                    runtime.broker.mark_spotify_error(exc)
+                    if isinstance(exc, SpotifyPaused):
+                        return
+                    continue
+                await knob_state.refresh_after_successful_command(client)
+                return
+        finally:
+            if RepeatWish.now is self:
+                RepeatWish.now = None
+
+
+def repeat_wish(command: dict[str, Any]) -> str | None:
+    mode = command.get("repeat")
+    if mode is not None and mode not in {"off", "context", "track"}:
+        raise ValueError("repeat must be off, context, or track.")
+    return mode
 
 
 async def set_like(track_id: str, saved: bool) -> dict[str, Any]:
