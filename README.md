@@ -1273,6 +1273,15 @@ play then, the old music continues on its old speaker. All of this, from the pau
 result is confirmed when both the wanted source and the wanted speaker are seen playing. The speaker
 also becomes the stored target.
 
+`select_source` also takes `"repeat": "context"`, `"track"` or `"off"`. After a playlist ended, Spotify goes on with
+similar songs and refuses `repeat_set`. This starts the playlist and turns repeat on as soon as Spotify allows it, at
+most four tries in 6 seconds. A later `repeat_set` or another start ends the tries. The result of the command only
+tells about the start; the state shows the repeat mode.
+
+```json
+{ "request_id": "knob-115", "type": "select_source", "uri": "spotify:playlist:...", "repeat": "context" }
+```
+
 The knob gives up after 5 seconds. A command that is still running 3.8 seconds after it arrived gets
 this answer, and goes on:
 
