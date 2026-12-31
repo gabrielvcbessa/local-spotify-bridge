@@ -238,6 +238,13 @@ def older_tracks(payload: Any, state: PlaybackSnapshot, preview: Callable[[Any],
     return tracks[::-1]
 
 
+def is_first(state: PlaybackSnapshot) -> bool:
+    """Spotify says that it cannot go back from here. An advertisement forbids that too, which says nothing."""
+    actions = state.raw.get("actions")
+    forbidden = actions.get("disallows") if isinstance(actions, dict) else None
+    return isinstance(forbidden, dict) and forbidden.get("skipping_prev") is True and state.raw.get("currently_playing_type") != "ad"
+
+
 def _line(state: PlaybackSnapshot) -> list[Track]:
     return [state.next_track, *state.upcoming] if state.next_track else []
 

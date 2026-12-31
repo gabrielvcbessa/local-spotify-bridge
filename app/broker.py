@@ -25,6 +25,7 @@ from .models import PlaybackSnapshot, StateEnvelope
 from .play_history import (
     TRACK_END_MS,
     PlayHistory,
+    is_first,
     is_track,
     playback_context,
     playback_ended,
@@ -872,7 +873,8 @@ class ConnectionBroker:
         if not state.item_id and not state.item_uri:
             return state  # The history belongs to the song before this. What came before that one is not "previous" here.
         update: dict[str, Any] = {}
-        previous = self.editions.resolve(self._history.previous)
+        # The song heard before is not "previous" when Spotify does not go back to it.
+        previous = None if is_first(state) else self.editions.resolve(self._history.previous)
         if previous != state.previous_track:
             update["previous_track"] = previous
         following = state.next_track
@@ -1445,14 +1447,19 @@ class ConnectionBroker:
     async def _publish_rpc_result(self, result_topic: str, response: dict[str, Any], reply: "_CommandReply") -> None:
         """After an early answer only a failure is worth a second message; the state shows a success.
 
+        And a skip that ended on the song where it began: there the state shows nothing new, and the knob
+        would go on waiting for another song.
+
         Firmware that knows nothing of late results drops them, because it has no open command with that
         id any more. Without an id it would take the result for another command, so that is not sent.
         """
         if reply.sent:
             failed = response.get("ok") is False or response.get("state_confirmed") is False
-            if not failed or not response.get("request_id"):
+            same_song = response.get("confirmation_reason") == "track_restarted"
+            if not (failed or same_song) or not response.get("request_id"):
                 return
-            response = response | {"late": True}
+            if failed:
+                response = response | {"late": True}
         elif not response.get("idempotent_replay"):
             note_command_step("answered")
         await self._publish_mqtt_rpc_response(result_topic, response)
