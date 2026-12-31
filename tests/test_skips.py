@@ -238,6 +238,34 @@ async def test_previous_can_start_the_same_song_again(monkeypatch):
     assert result["observed_track_id"] == "a"
 
 
+async def just_begun(monkeypatch, **spotify):
+    made = await bridge(monkeypatch, **spotify)
+    made.spotify.first_at = 0.5
+    await made.start()
+    return made
+
+
+async def test_previous_with_no_song_before_it_starts_again(monkeypatch):
+    monkeypatch.setattr(skips, "NOTHING_BEFORE_SECONDS", 0.2)
+    made = await just_begun(monkeypatch, latency=0.01)
+    await made.press("previous", "pause")
+    assert [result["ok"] for result in made.results()] == [True, True]
+    assert made.spotify.paths().count(PREVIOUS) == 1
+    assert made.spotify.paths().count(PLAYER) < len(skips.CHECK_PAUSES)
+    assert made.states()[-1][1:] == ("a", "b")
+    assert not any(result.get("late") for result in made.results())
+
+
+async def test_a_late_song_before_it_is_still_waited_for(monkeypatch):
+    monkeypatch.setattr(skips, "NOTHING_BEFORE_SECONDS", 0.1)
+    made = await bridge(monkeypatch, latency=0.01)
+    await made.press("next")  # Now the one before is known.
+    made.spotify.late = 0.5
+    await made.press("previous")
+    assert made.states()[-1][1:] == ("a", "b")
+    assert made.broker.current_state.item_id == "a"
+
+
 async def test_home_assistant_uses_the_same_way(monkeypatch):
     made = await bridge(monkeypatch)
     await asyncio.gather(*(
@@ -264,6 +292,13 @@ async def test_home_assistant_uses_the_same_way(monkeypatch):
 def test_a_step_back_is_told_from_a_new_start(position, age, after, expected):
     burst = skips.Burst(song("b", "c", progress=position), 100.0, ["previous"])
     assert burst.judge(after, None, 100.0 + age) == expected
+
+
+@pytest.mark.parametrize("progress, expected", [(900, True), (4000, True), (9000, False), (None, False)])
+def test_the_same_song_that_can_have_begun_with_the_skip(progress, expected):
+    burst = skips.Burst(song("a", "b", progress=800), 100.0, ["previous"], sent_at=100.0)
+    assert burst.may_have_started_again(song("a", progress=progress), 103.0) is expected
+    assert burst.may_have_started_again(song("c", progress=progress), 103.0) is False
 
 
 def test_songs_on_the_way_are_told_from_the_last_one():

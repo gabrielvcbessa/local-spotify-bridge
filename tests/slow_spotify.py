@@ -37,6 +37,8 @@ class SlowSpotify:
         # What the player forbids now. None when it does not say.
         self.disallows = None
         self.volume, self.is_playing, self.liked = 30, True, set()
+        # Where the first song was when all began, in seconds.
+        self.first_at = 30
         self.started = time.monotonic()
 
     async def answer(self, request):
@@ -88,8 +90,7 @@ class SlowSpotify:
             place = self.at(self.late)
             now = time.monotonic()
             moved = next(moved for moved, _ in reversed(self.moves) if moved + self.late <= now)
-            # The first song was at 30 seconds when all began.
-            progress = int((now - moved if moved > 0 else now - self.started + 30) * 1000)
+            progress = int((now - moved if moved > 0 else now - self.started + self.first_at) * 1000)
             return httpx.Response(200, json={
                 "is_playing": self.older.get("is_playing", self.is_playing), "progress_ms": min(progress, 170_000), "item": self.playing(place),
                 "device": DEVICE | {"volume_percent": self.older.get("volume", self.volume)}, "shuffle_state": self.shuffle, "repeat_state": self.repeat,
