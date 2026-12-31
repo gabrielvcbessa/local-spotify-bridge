@@ -310,6 +310,17 @@ async def test_a_refused_previous_while_paused_plays_as_a_skip_does(monkeypatch)
     assert made.spotify.paths().count(PLAY) == 1
 
 
+async def test_a_song_started_again_is_not_shown_as_paused(monkeypatch):
+    made = await bridge(monkeypatch, latency=0.01)
+    made.spotify.refuses_previous = True
+    await made.press("pause")
+    made.spotify.older["is_playing"] = False  # For a moment Spotify does not say yet that it plays.
+    asyncio.get_running_loop().call_later(0.15, made.spotify.older.clear)
+    await made.press("previous")
+    assert made.broker.current_state.is_playing is True
+    assert all(result["ok"] for result in made.results())
+
+
 @pytest.mark.parametrize("skip", ["next", "previous"])
 async def test_a_skip_right_after_a_pause_shows_that_it_plays(monkeypatch, skip):
     made = await bridge(monkeypatch, latency=0.01)
