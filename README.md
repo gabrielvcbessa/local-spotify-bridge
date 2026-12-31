@@ -1296,6 +1296,10 @@ this answer, and goes on:
 follows with the same `request_id`, `"late": true`, and `"ok": false` or `"state_confirmed": false`. Older
 firmware drops it, because that command is no longer open there.
 
+A skip that ends on the song where it began also gets a second result, with `"state_confirmed": true` and
+`"confirmation_reason": "track_restarted"`, because there the `state` message shows nothing new. `previous_track` is
+null when Spotify says that it does not go back from the current song (`skipping_prev`).
+
 Only a knob that understands this answer gets it: its last `availability` message has the `display`
 field, or the command has `"transfer": true`. Any other knob gets one result, when the command is done.
 For `next` and `previous` this answer is sent as soon as Spotify has accepted the command, not only at the deadline.

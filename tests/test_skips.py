@@ -250,7 +250,7 @@ async def test_previous_with_no_song_before_it_starts_again(monkeypatch):
     monkeypatch.setattr(skips, "NOTHING_BEFORE_SECONDS", 0.2)
     made = await just_begun(monkeypatch, latency=0.01)
     await made.press("previous", "pause")
-    assert [result["ok"] for result in made.results()] == [True, True]
+    assert [(result["request_id"], result["ok"]) for result in made.results()] == [("r1", True), ("r1", True), ("r2", True)]
     assert made.spotify.paths().count(PREVIOUS) == 1
     assert made.spotify.paths().count(PLAYER) < len(skips.CHECK_PAUSES)
     assert made.states()[-1][1:] == ("a", "b")
@@ -274,6 +274,30 @@ async def test_a_refused_previous_starts_the_song_again(monkeypatch, late):
     assert [params["position_ms"] for _, path, params in made.spotify.asked if path == SEEK] == ["0"]
     assert made.broker.current_state.progress_ms < 1500
     assert made.broker.state_held is False
+
+
+async def test_the_knob_hears_that_a_skip_ended_on_the_same_song(monkeypatch):
+    made = await nothing_before(monkeypatch)
+    await made.press("previous")
+    early, last = made.results()
+    assert (early["phase"], early["state_confirmed"]) == ("accepted", False)
+    assert (last["request_id"], last["ok"], last["state_confirmed"]) == ("r1", True, True)
+    assert last["confirmation_reason"] == "track_restarted"
+    assert last["phase"] != "accepted"
+    assert "late" not in last
+
+
+async def test_no_previous_song_is_named_where_spotify_does_not_go_back(monkeypatch):
+    made = await bridge(monkeypatch, latency=0.01)
+    await made.press("next")
+    assert made.broker.current_state.previous_track["id"] == "a"
+    made.spotify.disallows = {"skipping_prev": True}
+    await made.press("next")
+    assert made.states()[-1][1] == "c"
+    assert made.broker.current_state.previous_track is None
+    made.spotify.disallows = {"resuming": True}
+    await made.press("next")
+    assert made.broker.current_state.previous_track["id"] == "c"
 
 
 async def test_a_refused_previous_while_paused_plays_as_a_skip_does(monkeypatch):
