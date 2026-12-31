@@ -32,6 +32,8 @@ CHECK_LIMIT_SECONDS = 10.0
 # Another command, such as the volume, does not wait longer than this for a song that does not come.
 OTHERS_WAIT_SECONDS = 2.5
 RESTARTED_MS = 1500
+# "previous" with no known song before it, pressed in the first seconds: after this long it has started again.
+NOTHING_BEFORE_SECONDS = 1.0
 # Between two songs Spotify can say for a moment that something plays, but not what.
 NAMELESS_LOOKS = 3
 
@@ -52,6 +54,7 @@ class Burst:
     # The answer of the device check, for all of them.
     device_id: str | None = None
     device_checked: bool = False
+    sent_at: float | None = None
 
     @property
     def _line(self) -> list[dict[str, Any]] | None:
@@ -88,6 +91,20 @@ class Burst:
             progress += max(0, int((asked_at - self.before_at) * 1000))
             progress = min(progress, before.duration_ms or progress)
         return state.progress_ms + RESTARTED_MS < progress
+
+    def may_have_started_again(self, state: PlaybackSnapshot, asked_at: float) -> bool:
+        """The same song, no further than one that began with the skip.
+
+        In its first seconds a song that has started again looks like one that has just gone on. Nobody hears the
+        difference, so when no other song came, that is not a failure.
+        """
+        if not self.exact or self.sent_at is None or state.progress_ms is None or identity(state) != identity(self.before):
+            return False
+        return state.progress_ms <= (asked_at - self.sent_at) * 1000 + RESTARTED_MS
+
+    @property
+    def nothing_before(self) -> bool:
+        return self.steps == ["previous"] and self.before is not None and self.before.previous_track is None
 
     def judge(self, state: PlaybackSnapshot | None, last_seen: str | None, asked_at: float) -> tuple[bool, str]:
         """Whether this is where the skips lead. `last_seen` is the song of the answer before."""
@@ -165,6 +182,7 @@ async def send(client: SpotifyClient, burst: Burst, command_type: str, command: 
 
     async def skip(device_id: str | None) -> None:
         call = client.next_track if command_type == "next" else client.previous_track
+        burst.sent_at = time.monotonic()
         try:
             await call(device_id=device_id)
         except Exception as exc:
@@ -257,6 +275,7 @@ async def look(client: SpotifyClient, burst: Burst) -> Check:
 
     state: PlaybackSnapshot | None = None
     answered, confirmed, reason, last_seen, nameless = False, False, "state_not_refreshed", None, 0
+    again = False
     for pause in CHECK_PAUSES:
         if broker.skip_waits():
             raise AnotherSkipWaits
@@ -280,6 +299,9 @@ async def look(client: SpotifyClient, burst: Burst) -> Check:
         answered = True
         broker.mark_playback_check_succeeded()
         confirmed, reason = burst.judge(state, last_seen, asked_at)
+        again = state is not None and reason == "track_unchanged" and burst.may_have_started_again(state, asked_at)
+        if again and burst.nothing_before and asked_at - started_at >= NOTHING_BEFORE_SECONDS:
+            confirmed, reason = True, "track_restarted"
         if state is not None and state.is_playing and not identity(state) and not is_advertisement(state):
             nameless += 1
             confirmed = confirmed and nameless >= NAMELESS_LOOKS
@@ -287,6 +309,8 @@ async def look(client: SpotifyClient, burst: Burst) -> Check:
             break
         last_seen = identity(state)
 
+    if again and not confirmed:
+        confirmed, reason = True, "track_restarted"
     published = False
     if answered:
         if state is not None:
