@@ -7,7 +7,7 @@ from typing import Any
 import httpx
 
 from . import background, device_targets, knob_state, library_payloads, runtime, scene, skips
-from .broker import FIELD_OF_COMMAND, SKIP_COMMANDS, SWITCHES
+from .broker import FIELD_OF_COMMAND, SKIP_COMMANDS, STARTING_COMMANDS, SWITCHES
 from .clock import clock_payload
 from .editions import is_episode
 from .errors import FAILED, NOT_ALLOWED, SPOTIFY_BUSY, CommandRefused, DeviceNotSafeForControl, StartOutcomeUnclear, blames_device, error_envelope
@@ -46,7 +46,7 @@ REPEAT_AFTER_START_PAUSES = (0.4, 0.8, 1.5, 3.0)
 
 
 def expected_playing_for_command(command_type: str, command: dict[str, Any] | None = None, *, currently_playing: bool | None = None) -> bool | None:
-    if command_type in {"play", "next", "previous", "select_source", "play_library_item", "play_last"}:
+    if command_type in STARTING_COMMANDS:
         return True
     if command_type == "pause":
         return False

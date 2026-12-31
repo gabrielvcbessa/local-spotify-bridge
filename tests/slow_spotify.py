@@ -31,6 +31,8 @@ class SlowSpotify:
         self.plays, self.queued = plays or {}, {}
         # Some speakers start the song again when it has played for more than three seconds.
         self.restarts = restarts
+        # Spotify refuses "previous" at the first song when it knows of none before it.
+        self.refuses_previous = False
         # The places in `songs` where the playlist ends. The queue stops there, also when the playlist repeats.
         self.ends, self.repeat, self.shuffle = ends, repeat, False
         self.smart_shuffle = None
@@ -65,11 +67,17 @@ class SlowSpotify:
     def act(self, path, request):
         if path in ("/me/player/next", "/me/player/previous"):
             moved, place = self.moves[-1]
+            if self.refuses_previous and path.endswith("previous") and place == 0:
+                return httpx.Response(403, json={"error": {"status": 403, "message": "Player command failed: Restriction violated"}})
             if path.endswith("next"):
                 place += 1
             elif not self.restarts or time.monotonic() - moved < 3:
                 place -= 1
             self.moves.append((time.monotonic(), max(0, place)))
+            self.is_playing = True
+            return httpx.Response(204)
+        if path == "/me/player/seek":
+            self.moves.append((time.monotonic(), self.moves[-1][1]))
             return httpx.Response(204)
         if path == "/me/player/volume":
             self.volume = int(request.url.params["volume_percent"])
