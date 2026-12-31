@@ -329,7 +329,8 @@ async def look(client: SpotifyClient, burst: Burst) -> Check:
         broker.mark_playback_check_succeeded()
         confirmed, reason = burst.judge(state, last_seen, asked_at)
         again = state is not None and reason == "track_unchanged" and burst.may_have_started_again(state, asked_at)
-        if again and (burst.started_again or (burst.nothing_before and asked_at - started_at >= NOTHING_BEFORE_SECONDS)):
+        # In the first moment Spotify can still say that it is paused.
+        if again and ((burst.started_again and state.is_playing) or (burst.nothing_before and asked_at - started_at >= NOTHING_BEFORE_SECONDS)):
             confirmed, reason = True, "track_restarted"
         if state is not None and state.is_playing and not identity(state) and not is_advertisement(state):
             nameless += 1
