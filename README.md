@@ -559,6 +559,8 @@ the recording out of the list.
 
 `next` and `previous` by MQTT have their own way, in `app/skips.py`, and the profiles only count for their REST
 calls:
+When Spotify refuses `previous` because no song comes before the current one, the bridge starts that song again
+from the beginning, as players do. Only when Spotify refuses that too does the command fail.
 
 - Skips that wait in line are sent one right after the other, in the order in which they came. One check follows the
   last. Another command between them, such as the volume, keeps its place, and the skip before it is checked first.

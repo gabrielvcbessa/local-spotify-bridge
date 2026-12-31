@@ -159,6 +159,8 @@ class _Settled:
 
 
 SKIP_COMMANDS = ("next", "previous")
+# These start the music, also when it was paused.
+STARTING_COMMANDS = {"play", *SKIP_COMMANDS, "select_source", "play_library_item", "play_last"}
 LINE_FIELDS = ("next_track", "upcoming", "queue_known", "queue_left", "queue_codes", "queue_fits", "queue_asked_at", "heart_asked_at")
 # What a command changes in the state. Only this can be older than the command in a late answer.
 FIELD_OF_COMMAND = {
@@ -648,6 +650,8 @@ class ConnectionBroker:
     def command_begins(self, command_type: str) -> None:
         """What an earlier command set does not hold against this one."""
         self._settled.pop(FIELD_OF_COMMAND.get(command_type, ""), None)
+        if command_type in STARTING_COMMANDS:
+            self._settled.pop("is_playing", None)
         if command_type not in FIELD_OF_COMMAND:
             self._songs_left_behind = (frozenset(), 0.0)
 

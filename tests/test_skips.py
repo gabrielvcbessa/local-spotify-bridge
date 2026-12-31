@@ -12,6 +12,7 @@ from slow_spotify import Bridge, SlowSpotify
 from test_play_history import song, track
 
 NEXT, PREVIOUS, PLAYER = "/me/player/next", "/me/player/previous", "/me/player"
+SEEK, PLAY = "/me/player/seek", "/me/player/play"
 DEVICES, QUEUE, VOLUME = "/me/player/devices", "/me/player/queue", "/me/player/volume"
 
 
@@ -254,6 +255,64 @@ async def test_previous_with_no_song_before_it_starts_again(monkeypatch):
     assert made.spotify.paths().count(PLAYER) < len(skips.CHECK_PAUSES)
     assert made.states()[-1][1:] == ("a", "b")
     assert not any(result.get("late") for result in made.results())
+
+
+async def nothing_before(monkeypatch, **spotify):
+    made = await bridge(monkeypatch, latency=0.01, **spotify)
+    made.spotify.refuses_previous = True
+    return made
+
+
+@pytest.mark.parametrize("late", [0.0, 0.2])
+async def test_a_refused_previous_starts_the_song_again(monkeypatch, late):
+    made = await nothing_before(monkeypatch, late=late, display=False)
+    await made.press("previous")
+    (result,) = made.results()
+    assert (result["ok"], result["state_confirmed"], result["confirmation_reason"]) == (True, True, "track_restarted")
+    paths = made.spotify.paths()
+    assert (paths.count(PREVIOUS), paths.count(SEEK), paths.count(PLAY)) == (1, 1, 0)
+    assert [params["position_ms"] for _, path, params in made.spotify.asked if path == SEEK] == ["0"]
+    assert made.broker.current_state.progress_ms < 1500
+    assert made.broker.state_held is False
+
+
+async def test_a_refused_previous_while_paused_plays_as_a_skip_does(monkeypatch):
+    made = await bridge(monkeypatch, latency=0.01)
+    made.spotify.refuses_previous = True
+    await made.press("pause")
+    await made.press("previous")
+    assert all(result["ok"] for result in made.results())
+    assert made.broker.current_state.is_playing is True
+    assert made.spotify.paths().count(PLAY) == 1
+
+
+@pytest.mark.parametrize("skip", ["next", "previous"])
+async def test_a_skip_right_after_a_pause_shows_that_it_plays(monkeypatch, skip):
+    made = await bridge(monkeypatch, latency=0.01)
+    await made.press("next")
+    await made.press("pause")
+    await made.press(skip)
+    assert made.broker.current_state.is_playing is True
+
+
+async def test_a_previous_too_many_keeps_those_before_it(monkeypatch):
+    made = await nothing_before(monkeypatch)
+    await made.press("next")
+    await made.press("previous", "previous", "previous")
+    assert all(result["ok"] for result in made.results())
+    assert made.states()[-1][1:] == ("a", "b")
+    await made.press("previous", "next")
+    assert all(result["ok"] for result in made.results())
+    assert made.states()[-1][1:] == ("b", "c")
+
+
+async def test_previous_fails_when_the_song_cannot_start_again_either(monkeypatch):
+    made = await nothing_before(monkeypatch)
+    made.spotify.failures[SEEK] = [403]
+    await made.press("previous")
+    assert [result["ok"] for result in made.results()] == [False]
+    assert "/me/player/previous" in made.results()[0]["error"]
+    assert made.broker.state_held is False
 
 
 async def test_a_late_song_before_it_is_still_waited_for(monkeypatch):

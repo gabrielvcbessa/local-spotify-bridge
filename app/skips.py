@@ -55,6 +55,8 @@ class Burst:
     device_id: str | None = None
     device_checked: bool = False
     sent_at: float | None = None
+    # Spotify refused "previous" because no song comes before this one, so it was started again.
+    started_again: bool = False
 
     @property
     def _line(self) -> list[dict[str, Any]] | None:
@@ -180,7 +182,10 @@ def end_burst() -> None:
 async def send(client: SpotifyClient, burst: Burst, command_type: str, command: dict[str, Any]) -> None:
     """One request to Spotify. It is repeated only after the answer that there is no such player."""
 
+    refused = False
+
     async def skip(device_id: str | None) -> None:
+        nonlocal refused
         call = client.next_track if command_type == "next" else client.previous_track
         burst.sent_at = time.monotonic()
         try:
@@ -188,7 +193,9 @@ async def send(client: SpotifyClient, burst: Burst, command_type: str, command: 
         except Exception as exc:
             if may_have_happened(exc):
                 burst.exact = False
-            raise
+            if command_type == "next" or not is_refusal(exc) or not await start_again(client, burst, device_id):
+                raise
+            refused = True
 
     explicit = device_targets.explicit_device_id(command.get("device_id"))
     if burst.device_checked and not explicit:
@@ -197,11 +204,33 @@ async def send(client: SpotifyClient, burst: Burst, command_type: str, command: 
         named = await device_targets.send_to_player(client, command_type, explicit, skip)
         if not explicit:
             burst.device_id, burst.device_checked = named, True
+    burst.started_again = refused
+    if refused:
+        return  # No step: it is still the same song.
     burst.steps.append(command_type)
     if command_type == "next":
         runtime.broker.mark_forward_transition_expected()
     else:
         runtime.broker.mark_back_transition_expected()
+
+
+def is_refusal(exc: Exception) -> bool:
+    return isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 403
+
+
+async def start_again(client: SpotifyClient, burst: Burst, device_id: str | None) -> bool:
+    """What a player does on "previous" when no song comes before. False when Spotify refuses this too."""
+    burst.sent_at = time.monotonic()
+    try:
+        await client.seek(0, device_id=device_id)
+        if not burst.steps and burst.before is not None and not burst.before.is_playing:
+            await client.play()  # A skip starts the music as well.
+    except Exception as exc:
+        if isinstance(exc, SpotifyPaused):
+            raise
+        journal.record("start_again", problem=True, error=str(exc))
+        return False
+    return True
 
 
 def may_have_happened(exc: Exception) -> bool:
@@ -300,7 +329,7 @@ async def look(client: SpotifyClient, burst: Burst) -> Check:
         broker.mark_playback_check_succeeded()
         confirmed, reason = burst.judge(state, last_seen, asked_at)
         again = state is not None and reason == "track_unchanged" and burst.may_have_started_again(state, asked_at)
-        if again and burst.nothing_before and asked_at - started_at >= NOTHING_BEFORE_SECONDS:
+        if again and (burst.started_again or (burst.nothing_before and asked_at - started_at >= NOTHING_BEFORE_SECONDS)):
             confirmed, reason = True, "track_restarted"
         if state is not None and state.is_playing and not identity(state) and not is_advertisement(state):
             nameless += 1
